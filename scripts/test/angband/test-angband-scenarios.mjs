@@ -382,7 +382,7 @@ async function setup(row, base) {
   }
   if (row.carry) await create(s, row.carry);
   const item = await create(s, row.kind);
-  const effect = row.effect ?? await inspect(s, row.kind, item);
+  row.seen = row.effect ?? await inspect(s, row.kind, item); // kept on the row: a failing row still reports it
   if (row.with) await send(s, [CTRL_A, "n", row.with, KC_ENTER]);
   if (row.away) {
     const from = s.hero;
@@ -395,9 +395,13 @@ async function setup(row, base) {
       if (s.hero.x === at0.x && s.hero.y === at0.y) break;
     }
     if (s.hero.x === from.x && s.hero.y === from.y) fail(`could not step away from ${row.with}`);
+    row.distance = Math.max(Math.abs(s.hero.x - m.x), Math.abs(s.hero.y - m.y)); // what {distance} in proves says
   }
-  return { blob: await saveExit(s), item, effect };
+  return { blob: await saveExit(s), item };
 }
+
+/** The row's proves sentence with the distance its setup really reached. */
+const filled = (row) => row.proves?.replace("{distance}", row.distance);
 
 let selfChecked = false;
 async function scenario(row, base) {
@@ -407,7 +411,7 @@ async function scenario(row, base) {
   if (row.with && !READS_WITH.some((k) => k in row.expect)) fail(`summons ${row.with} but no expectation reads it`);
 
   if (row.via === undefined && (!row.effect || !row.proves)) fail("a hand row needs an effect and a proves sentence");
-  const { blob, item, effect } = await setup(row, base);
+  const { blob, item } = await setup(row, base);
   if (args.includes("--save")) {
     const dir = new URL("../../../.scenarios/", import.meta.url);
     mkdirSync(dir, { recursive: true });
@@ -463,10 +467,10 @@ async function scenario(row, base) {
   const bolts = new Set(frames.flatMap((f) => f.tty.map((b) => `${b.x},${b.y},${b.ch}`))).size;
   if ("effects" in row.expect && !bolts) fail("no bolt reached the TTY");
   const how = [...s.how].join(", ");
-  const proves = row.proves ?? `${item ? "Created, picked up" : "Created where it lies"}, saved and reloaded from its blob, `
+  const proves = filled(row) ?? `${item ? "Created, picked up" : "Created where it lies"}, saved and reloaded from its blob, `
     + `then used with "${USE[tval]}"${how ? `, ${how}` : ""}; the engine accepted it (${evidence}), so this proves only `
     + "that the view matched the TTY and the use was accepted, not the effect.";
-  return { effect, proves, detail: `${bolts} TTY bolt cells, ${after.effects} effects` };
+  return { effect: row.seen, proves, detail: `${bolts} TTY bolt cells, ${after.effects} effects` };
 }
 
 /** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
@@ -512,7 +516,8 @@ async function attempt(row, base) {
     return { error: null, ...await scenario(row, base) };
   } catch (e) {
     await live?.engine.close().catch(() => {});
-    return { error: String(e.message).replace(/^FAIL: /, ""), effect: row.effect, proves: row.proves };
+    return { error: String(e.message).replace(/^FAIL: /, ""), effect: row.seen ?? row.effect,
+      proves: filled(row) ?? "(none: the row failed before the engine accepted the use)" };
   }
 }
 const sentences = (r) => `  effect: ${r.effect ?? "(not reached)"}\n  proves: ${r.proves ?? "(not reached)"}`;

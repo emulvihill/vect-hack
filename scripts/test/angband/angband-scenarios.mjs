@@ -60,7 +60,7 @@ export const ROWS = [
     expect: { revealed: true } },
   { kind: "Wands/Magic Missile", with: "floating eye", away: 3,
     effect: "Fires a bolt, sometimes a beam, of magic missile for 3d4 (BOLT_OR_BEAM:MISSILE).",
-    proves: "A floating eye sleeps four cells north in line: aimed at it, the wand must put at least two bolt cells in the effect stream, each matching the TTY, and Look must stop calling the eye unhurt.",
+    proves: "A floating eye sleeps {distance} cells north in line: aimed at it, the wand must put at least two bolt cells in the effect stream, each matching the TTY, and Look must stop calling the eye unhurt.",
     expect: { effects: 2, look: /floating eye \((?!unhurt)/ } },
   { kind: "Scrolls/Light", prep: "Scrolls/Darkness",
     effect: "Lights the reader's room and bursts weak light around them (LIGHT_AREA, SPHERE:LIGHT_WEAK:2).",
@@ -98,7 +98,7 @@ export const SWEEP_ROWS = [
 // generated row whose item is used, not worn. The row takes the fields.
 const HIT = { with: "red jelly", away: 3, expect: { effects: 1, hurt: "red jelly" },
   effect: "Strikes a monster with a projection.",
-  proves: "A red jelly (117 hp, never moves, no immunities) sleeps four cells away in line: aimed at it, the item must put effect cells in the stream, each matching the TTY, and Look must stop calling it undamaged (a jelly is not living), or it is gone." };
+  proves: "A red jelly (117 hp, never moves, no immunities) sleeps {distance} cells away in line: aimed at it, the item must put effect cells in the stream, each matching the TTY, and Look must stop calling it undamaged (a jelly is not living), or it is gone." };
 const STATUS = (word) => ({ with: "floating eye", expect: { look: new RegExp(`floating eye \\(.*${word}`) },
   effect: `Leaves a monster ${word}.`,
   proves: `A floating eye (immune to fear only) sleeps beside the hero: aimed at it, the item must make Look describe it as ${word}, which it did not before.` });
