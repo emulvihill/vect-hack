@@ -28,6 +28,16 @@ const CTRL_A = 1, CTRL_X = 24, KC_ESCAPE = 0xe000;
 // The TTY map (ui-term.h SCREEN_WID/SCREEN_ROWS): no last column, no status row.
 const COL_MAP = 13, MAP_RIGHT = COLS - 2, ROW_MAP = 1, MAP_BOTTOM = TTY_ROWS - 2;
 const BOLT = "*|/-\\"; // bolt_pict_wasm's text glyphs
+// What a hallucination phantom can draw: any race's or kind's glyph (ui-map.c hallucinatory_*).
+const PHANTOM = new Set(["monster_base", "monster", "object", "object_base"].flatMap((f) =>
+  [...readFileSync(new URL(`../../../external/angband/lib/gamedata/${f}.txt`, import.meta.url), "utf8")
+    .matchAll(/^(?:glyph|graphics):(.)/gm)].map((m) => m[1])));
+// 66x22 map cells, each a phantom at two 1-in-128 rolls (cave-map.c): 23 expected, 52 is 6 sd above.
+const PHANTOM_CAP = 52;
+// A use the engine refused (cmd-obj.c, player-util.c, cmd-cave.c, player-attack.c), and the
+// device roll it may pass on a retry (check_devices).
+const REFUSED = /has no charges|is still charging|^You have no \w+ to |^You have nothing (you can )?to |^You cannot |^You can't |^You see nothing there|^You are too confused|no light to read/;
+const FAILED = /^You failed to .* properly\.$/;
 const DIR = { "-1,1": "1", "0,1": "2", "1,1": "3", "-1,0": "4", "1,0": "6", "-1,-1": "7", "0,-1": "8", "1,-1": "9" };
 const classifier = new AngbandClassifier();
 const args = process.argv.slice(2);
@@ -49,7 +59,10 @@ async function boot(blob) {
       if (ev.name === "message" && /^You die\./.test(ev.text)) s.dead = true;
       if (ev.name === "overlay") s.overlay = ev.active;
       if (ev.name === "flush" && s.frames && !s.overlay) {
-        s.frames.push({ tty: ttyBolts(s), fx: s.effects.slice(s.fxSeen) });
+        // A glyph the records explain a frame later was a record lag, not a bolt.
+        const last = s.frames.at(-1);
+        if (last) last.tty = last.tty.filter((b) => s.mirror.get(at(b.x, b.y))?.cell.ch !== b.ch);
+        s.frames.push({ tty: ttyBolts(s), fx: s.effects.slice(s.fxSeen), halluc: hallucinating(s) });
         s.fxSeen = s.effects.length;
       }
       if (ev.name !== "map") return;
@@ -102,11 +115,11 @@ async function send(s, keys, answer = () => null) {
   }
 }
 
-/** The menu letter whose label is `label`, or the one label it prefixes
- * either way (the two-column menus truncate). */
 const menu = (s) => [...s.engine.grid.toText().matchAll(/([a-zA-Z])\) (.+?)(?=\s{2,}|\s*$|[a-zA-Z]\) )/gm)]
   .map(([, key, text]) => ({ key, text: text.trim() })).filter((i) => !/^All /.test(i.text)); // "All <tval>" is not a kind
 
+/** The menu letter whose label is `label`, or the one label it prefixes
+ * either way (the two-column menus truncate). */
 function pick(s, label) {
   const items = menu(s);
   const exact = items.filter((i) => i.text === label);
@@ -130,21 +143,26 @@ function panel(s, lax) {
   return (lax && s.panel) || fail(`no @ on the TTY map:\n${s.engine.grid.toText()}`);
 }
 
-/** Every TTY map cell the view draws differently. A blank has no colour. */
+const status = (s) => s.engine.grid.cells[TTY_ROWS - 1].map((c) => c.ch).join("");
+const hallucinating = (s) => status(s).includes("Halluc");
+/** A TTY phantom: a race or kind glyph where the view shows terrain. */
+const phantom = (t, v) => PHANTOM.has(t.ch) && v && v.category !== "being" && v.category !== "item";
+
+/** Every TTY map cell the view draws differently. A blank has no colour.
+ * Hallucinating, map_info rolls phantoms for the TTY and the tap apart: the
+ * tap's are flagged and skipped, the TTY's tolerated up to PHANTOM_CAP. */
 function parity(s) {
-  const g = s.engine.grid.cells, o = panel(s), bad = [];
-  // Hallucinating, map_info (cave-map.c) rolls a phantom on any grid, once for
-  // the TTY and once for the tap: only a blank TTY cell is comparable, and the
-  // tap's own phantoms are flagged.
-  const halluc = g[TTY_ROWS - 1].map((c) => c.ch).join("").includes("Halluc");
+  const g = s.engine.grid.cells, o = panel(s), bad = [], halluc = hallucinating(s);
+  let phantoms = 0;
   for (let y = ROW_MAP; y <= MAP_BOTTOM; y++)
     for (let x = COL_MAP; x <= MAP_RIGHT; x++) {
       const wx = x - o.x, wy = y - o.y;
       if (wx < 0 || wy < 0 || wx >= s.level.width || wy >= s.level.height) continue;
       const t = g[y][x], m = s.mirror.get(at(wx, wy)), v = m?.cell;
-      if (halluc && (t.ch !== " " || m?.rec[GRID.FLAGS] & GRID_FLAG.HALLUCINATE)) continue;
-      if (!v || v.ch !== t.ch || (t.ch !== " " && v.rgb !== t.rgb))
-        bad.push(`(${wx},${wy}) TTY "${t.ch}" #${t.rgb.toString(16)} view "${v?.ch}" #${v?.rgb.toString(16)}`);
+      if (m && m.rec[GRID.FLAGS] & GRID_FLAG.HALLUCINATE) continue;
+      if (v && v.ch === t.ch && (t.ch === " " || v.rgb === t.rgb)) continue;
+      if (halluc && phantom(t, v) && ++phantoms <= PHANTOM_CAP) continue;
+      bad.push(`(${wx},${wy}) TTY "${t.ch}" #${t.rgb.toString(16)} view "${v?.ch}" #${v?.rgb.toString(16)}`);
     }
   return bad;
 }
@@ -158,12 +176,11 @@ function checkParity(s) {
 /** Bolt glyphs on the TTY map that the records do not explain, in world cells. */
 function ttyBolts(s) {
   const g = s.engine.grid.cells, o = panel(s, true), out = [];
-  if (g[TTY_ROWS - 1].map((c) => c.ch).join("").includes("Halluc")) return out; // phantoms, see parity()
   for (let y = ROW_MAP; y <= MAP_BOTTOM; y++)
     for (let x = COL_MAP; x <= MAP_RIGHT; x++) {
-      const t = g[y][x], wx = x - o.x, wy = y - o.y;
-      if (BOLT.includes(t.ch) && s.mirror.get(at(wx, wy))?.cell.ch !== t.ch)
-        out.push({ x: wx, y: wy, ch: t.ch, rgb: t.rgb });
+      const t = g[y][x], wx = x - o.x, wy = y - o.y, m = s.mirror.get(at(wx, wy)), v = m?.cell;
+      if (m && m.rec[GRID.FLAGS] & GRID_FLAG.HALLUCINATE) continue; // the tap's own phantom, as in parity()
+      if (BOLT.includes(t.ch) && v?.ch !== t.ch) out.push({ x: wx, y: wy, ch: t.ch, rgb: t.rgb, phantom: phantom(t, v) });
     }
   return out;
 }
@@ -221,38 +238,78 @@ async function saveExit(s) {
 }
 
 async function create(s, kind) {
-  const [tval, name] = kind.split("/");
+  const [tval, label] = kind.split("/");
   await send(s, [CTRL_A, "c"], (line) =>
-    (/^What kind of object/.test(line) ? pick(s, tval) : /^What kind of/.test(line) ? pick(s, name) : null));
-  if (ON_FLOOR.includes(tval)) return null;
+    (/^What kind of object/.test(line) ? pick(s, tval) : /^What kind of/.test(line) ? pick(s, label) : null));
+  if (ON_FLOOR.includes(tval)) return null; // used where it lies: no pack entry to name
   const from = s.messages.length;
   await send(s, ["g"]);
-  const got = s.messages.slice(from).map((m) => m.match(/^You have (.*) \(([a-z0-9])\)\.$/)).find(Boolean);
-  return got?.[1] ?? fail(`picking up ${kind} named no inventory slot: ${s.messages.slice(from).join(" | ")}`);
+  const name = s.messages.slice(from).map((m) => m.match(/^You have (.*) \([a-z0-9]\)\.$/)?.[1]).find(Boolean)
+    ?? fail(`picking up ${kind} named no inventory slot: ${s.messages.slice(from).join(" | ")}`);
+  return { name, count: count(name.split(" ")[0]), charges: Number(name.match(/\((\d+) charges?\)/)?.[1]) };
 }
 
-/** Use the item: the first item prompt picks it by name (menus relabel), any
- * later one (enchant, recharge, identify) gets Escape; a direction with no
- * target is east; a choice of effects takes the first; banishment is declined. */
-function use(s, kind, name, row) {
-  let asked = false, quiver = false;
+const count = (n) => (n === "no more" ? 0 : /^an?$/.test(n) ? 1 : Number(n));
+/** The pack line for the item, a stack one smaller. */
+const consumed = (ms, item) => ms.some((m) => {
+  const n = m.match(/^You have (no more|an?|\d+) /)?.[1];
+  return n !== undefined && count(n) === item.count - 1;
+});
+/** inven_item_charges, one charge down. */
+const charged = (ms, item) => ms.includes(`You have ${item.charges - 1} charge${item.charges === 2 ? "" : "s"} remaining.`);
+/** What the engine prints only once it accepted the use, per use key (cmd-obj.c use_aux, obj-gear.c). */
+const USED = {
+  r: consumed, q: consumed, E: consumed, v: consumed, a: charged, u: charged,
+  w: (ms) => ms.some((m) => /^(You are wielding|You are shooting with|Your light source is|You are wearing) /.test(m)),
+  o: (ms) => ms.includes("You have picked the lock."),
+  // A zapped rod says nothing; its pack line reads "(charging)".
+  z: async (ms, item, s) => {
+    let pack = "";
+    await send(s, ["i"], () => ((pack = s.engine.grid.toText()), KC_ESCAPE));
+    return pack.split("\n").some((l) => l.includes(item.name) && l.includes("(charging)"));
+  },
+};
+
+/** Use the item once: the first item prompt picks it by name (menus relabel),
+ * a later one (enchant, identify, recharge) the first legal choice; a direction
+ * with no target is east; a choice of effects takes the first; banishment
+ * names kobolds. */
+function useOnce(s, kind, item, row) {
+  let picked = false, quiver = false;
   return send(s, [USE[kind.split("/")[0]]], (line) => {
     if (/\[y\/n\]/.test(line)) return "y";
     if (/^Direction/.test(line)) return row.with ? toward(s, row.with) : "6";
     if (/^Which effect/.test(line)) return "a";
-    if (/^Choose a monster race/.test(line)) return KC_ESCAPE;
+    if (/^Choose a monster race/.test(line)) return "k";
     if (!/which/i.test(line)) return null;
-    if (asked) return KC_ESCAPE;
     // One item per line; a tag follows whitespace ("turns) " is not one).
-    const hit = [...s.engine.grid.toText().matchAll(/\s([a-z0-9])\) (.+)/g)].find(([, , text]) => text.startsWith(name));
+    const items = [...s.engine.grid.toText().matchAll(/\s([a-z0-9])\) (.+)/g)];
+    if (picked) return items[0]?.[1] ?? fail(`nothing to choose at "${line}"`);
+    if (!item) fail(`"${line}" asked for an item used where it lies`);
+    const hit = items.find(([, , text]) => text.startsWith(item.name));
     if (hit) {
-      asked = true;
+      picked = true;
       return hit[1];
     }
-    if (quiver || !/\| for Quiver/.test(line)) fail(`${name} is not on offer`);
+    if (quiver || !/\| for Quiver/.test(line)) fail(`${item.name} is not on offer`);
     quiver = true;
     return "|";
   });
+}
+
+/** Use the item until the engine shows it took effect: a refusal fails, a
+ * failed device roll is retried (the RNG moves on), five tries at most. */
+async function use(s, kind, item, row) {
+  for (let tries = 1; ; tries++) {
+    const from = s.messages.length;
+    await useOnce(s, kind, item, row);
+    const ms = s.messages.slice(from);
+    const refused = ms.find((m) => REFUSED.test(m));
+    if (refused) fail(`the engine refused the use: ${refused}`);
+    if (s.dead || await USED[USE[kind.split("/")[0]]](ms, item, s)) return;
+    if (!ms.some((m) => FAILED.test(m)) || tries === 5)
+      fail(`no sign the use took effect after ${tries} tries: ${ms.join(" | ") || "no messages"}`);
+  }
 }
 
 async function setup(row, base) {
@@ -260,9 +317,10 @@ async function setup(row, base) {
   await send(s, [KC_ENTER]);
   if (row.prep) {
     await use(s, row.prep, await create(s, row.prep), row);
-    await send(s, ["R&", KC_ENTER]); // rest off the blindness
+    if (status(s).includes("Blind")) await send(s, ["R&", KC_ENTER]); // rest off the blindness
   }
-  const name = await create(s, row.kind);
+  if (row.carry) await create(s, row.carry);
+  const item = await create(s, row.kind);
   if (row.with) await send(s, [CTRL_A, "n", row.with, KC_ENTER]);
   if (row.away) {
     const from = s.hero;
@@ -271,7 +329,7 @@ async function setup(row, base) {
     if (Math.max(Math.abs(s.hero.x - from.x), Math.abs(s.hero.y - from.y)) !== row.away)
       fail(`could not step ${row.away} away from ${row.with}`);
   }
-  return { blob: await saveExit(s), name };
+  return { blob: await saveExit(s), item };
 }
 
 let selfChecked = false;
@@ -281,7 +339,7 @@ async function scenario(row, base) {
   for (const k of Object.keys(row.expect)) if (!EXPECT[k]) fail(`unknown expectation ${k}`);
   if (row.with && !READS_WITH.some((k) => k in row.expect)) fail(`summons ${row.with} but no expectation reads it`);
 
-  const { blob, name } = await setup(row, base);
+  const { blob, item } = await setup(row, base);
   if (args.includes("--save")) {
     const dir = new URL("../../../.scenarios/", import.meta.url);
     mkdirSync(dir, { recursive: true });
@@ -307,7 +365,7 @@ async function scenario(row, base) {
   const mark = { messages: s.messages.length, effects: s.effects.length };
   s.frames = [];
   s.fxSeen = s.effects.length;
-  await use(s, row.kind, name, row);
+  await use(s, row.kind, item, row);
   if (s.quit) fail(`the engine quit mid-scenario: ${JSON.stringify(s.quit)}`);
   const after = snapshot(s, mark);
   const frames = s.frames;
@@ -318,10 +376,14 @@ async function scenario(row, base) {
   // A blast's events all come with its first frame while the TTY grows it,
   // so an effect may lead the TTY by several frames, or lag it by one.
   const same = (b) => (e) => e.x === b.x && e.y === b.y && e.ch === b.ch && e.rgb === b.rgb;
-  frames.forEach(({ tty }, i) => tty.forEach((b) => {
-    if (!frames.slice(0, i + 2).some((f) => f.fx.some(same(b))))
+  frames.forEach(({ tty, halluc }, i) => {
+    let phantoms = 0; // as in parity()
+    for (const b of tty) {
+      if (frames.slice(0, i + 2).some((f) => f.fx.some(same(b)))) continue;
+      if (halluc && b.phantom && ++phantoms <= PHANTOM_CAP) continue;
       fail(`the TTY drew "${b.ch}" at (${b.x},${b.y}) with no matching effect event`);
-  }));
+    }
+  });
   if (s.dead !== !!row.dies) fail(s.dead ? `the hero died: ${after.messages.join(" | ")}` : "the hero was declared to die");
   if (!s.dead && !s.mirror.get(at(s.hero.x, s.hero.y))?.cell.hero) fail("the hero is not on the map");
   for (const [k, v] of Object.entries(row.expect))
@@ -385,41 +447,73 @@ if (args.includes("--child")) {
   process.exit(0);
 }
 
+/** Every table key names something the menus list, and every menu tval has a use or a reason. */
+function checkCoverage(kinds) {
+  const tvals = new Set(kinds.map((k) => k.split("/")[0]));
+  for (const tval of tvals) if (!USE[tval] && !NOT_EXERCISED[tval]) fail(`menu tval ${tval} has no use key and no reason`);
+  const rows = [...ROWS, ...SWEEP_ROWS];
+  const keys = [...Object.keys(USE), ...ON_FLOOR, ...Object.keys(NOT_EXERCISED), ...Object.keys(DIVERGES),
+    ...rows.flatMap((r) => [r.kind, r.prep, r.carry].filter(Boolean))];
+  for (const k of keys) if (!(k.includes("/") ? kinds.includes(k) : tvals.has(k))) fail(`${k} names nothing the menus list`);
+}
+
+// Ten times the slowest row a measured sweep took (2.0 s, Staffs/Starlight).
+const ROW_DEADLINE_MS = 20_000;
+
 if (args.includes("--sweep")) {
   const base = await buildBase();
   const kinds = await listKinds(base);
+  checkCoverage(kinds);
   const why = (k) => NOT_EXERCISED[k] ?? NOT_EXERCISED[k.split("/")[0]];
   const skipped = kinds.filter(why);
   const todo = kinds.filter((k) => !skipped.includes(k));
   // ~7.5 MB stays behind per engine instance: 50 rows per child, two at a time.
   const dir = mkdtempSync(join(tmpdir(), "vh-sweep-"));
-  writeFileSync(join(dir, "base.vhsave"), base);
+  const outcome = new Map();
   const slices = [];
   for (let i = 0; i < todo.length; i += 50) slices.push(todo.slice(i, i + 50));
-  slices.forEach((kinds, n) => writeFileSync(join(dir, `${n}.json`), JSON.stringify(kinds)));
-  const outcome = new Map();
-  const runSlice = (n) => new Promise((resolve) => {
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--child", dir, String(n)],
-      { stdio: ["ignore", "pipe", "inherit"] });
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      if (line.startsWith("ROW ")) { const r = JSON.parse(line.slice(4)); outcome.set(r.kind, r.error); }
+  try {
+    writeFileSync(join(dir, "base.vhsave"), base);
+    slices.forEach((kinds, n) => writeFileSync(join(dir, `${n}.json`), JSON.stringify(kinds)));
+    const runSlice = (n) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--child", dir, String(n)],
+        { stdio: ["ignore", "pipe", "inherit"] });
+      const pending = () => slices[n].find((k) => !outcome.has(k));
+      let hung = false, timer;
+      const arm = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => { hung = true; child.kill("SIGKILL"); }, ROW_DEADLINE_MS);
+      };
+      arm();
+      createInterface({ input: child.stdout }).on("line", (line) => {
+        if (!line.startsWith("ROW ")) return;
+        const r = JSON.parse(line.slice(4));
+        outcome.set(r.kind, r.error);
+        arm();
+      });
+      // A child that died or hung names the row it was on; the rest of its slice is "not reached".
+      const end = (why) => {
+        clearTimeout(timer);
+        const lost = pending();
+        if (lost) outcome.set(lost, `${why ?? "the child exited early"} in this row`);
+        else if (why) fail(`the child for slice ${n}: ${why}`);
+        resolve();
+      };
+      child.on("error", (err) => end(`could not run: ${err.message}`));
+      child.on("close", (code, signal) => end(hung ? `hung past ${ROW_DEADLINE_MS / 1000} s`
+        : code ? `the engine process exited ${code}` : signal ? `the engine process died (${signal})` : null));
     });
-    // A child that died names the row it died in; the rest of its slice is "not reached".
-    child.on("exit", (code, signal) => {
-      const lost = slices[n].find((k) => !outcome.has(k));
-      if (lost) outcome.set(lost, `the engine process died (${code ?? signal}) in this row`);
-      resolve();
-    });
-  });
-  let next = 0;
-  await Promise.all([0, 1].map(async () => { while (next < slices.length) await runSlice(next++); }));
-  rmSync(dir, { recursive: true });
+    let next = 0;
+    await Promise.all([0, 1].map(async () => { while (next < slices.length) await runSlice(next++); }));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 
   const bad = [];
   for (const kind of todo) {
     const error = outcome.has(kind) ? outcome.get(kind) : "not reached: its child process died first";
     const d = DIVERGES[kind];
-    const verdict = !error ? (d ? "FAIL (allow-listed but passed)" : "ok")
+    const verdict = error === null ? (d ? "FAIL (allow-listed but passed)" : "ok")
       : d?.error.test(error) ? `DIVERGES ${d.why}: ${error}` : `FAIL ${error}`;
     console.log(`${kind}: ${verdict}`);
     if (verdict.startsWith("FAIL")) bad.push(kind);
@@ -433,9 +527,9 @@ if (args.includes("--sweep")) {
   process.exit(0);
 }
 
-const rows = only ? [rowFor(only)] : ROWS;
-
 const base = await buildBase();
+if (only && !(await listKinds(base)).includes(only)) fail(`no kind named "${only}" in the create menus`);
+const rows = only ? [rowFor(only)] : ROWS;
 for (const row of rows) {
   try {
     await scenario(row, base);

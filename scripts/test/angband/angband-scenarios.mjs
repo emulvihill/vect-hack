@@ -2,12 +2,14 @@
 const ENTER = 0x9c, CTRL_A = 1, CTRL_W = 23;
 
 // Human Warrior, wizard mode, jump to DL1, walk from the start corridor into
-// its lit room, banish everything within 20. The driver saves it.
+// its lit room; then level 50 (devices fire, and see-invisible and telepathy
+// stay out: class.txt grants a Warrior neither), every object kind known (so
+// charges are printed), everything within 20 banished. The driver saves it.
 export const BASE = [
   ENTER, "aaa", ENTER, ENTER, "y", ENTER,
   CTRL_W, "y", CTRL_A, "jy1", ENTER, "n",
   "222", "66666666666666", "999666",
-  CTRL_A, "z20", ENTER,
+  CTRL_A, "A", CTRL_A, "l", CTRL_A, "z20", ENTER,
 ];
 
 // Per-tval use key (ui-game.c); the responder answers the item and direction prompts.
@@ -27,6 +29,8 @@ export const NOT_EXERCISED = {
   ...Object.fromEntries(["Magic Books", "Prayer Books", "Nature Books", "Shadow Books"]
     .map((t) => [t, "a Warrior cannot cast from a book"])),
   "Mushrooms/Turbulence": "4.2.6 gives it no effect, so eating it aborts the engine (assert in cmd-obj.c use_aux)",
+  ...Object.fromEntries(["Scrolls/Remove Curse", "Scrolls/*Remove Curse*", "Staffs/Remove Curse"].map((k) => [k,
+    "it offers only known curses of power 1-99, and on DL1 Curse Armour rolls power 10 x m_bonus(9, 1), nearly always 0"])),
 };
 
 // Sweep rows that fail because VectHack really differs from the TTY:
@@ -36,9 +40,9 @@ const BEAM_TRAIL = {
   error: /^the TTY drew "\*" at/,
 };
 export const DIVERGES = Object.fromEntries([
-  "Wands/Lightning Bolts", "Wands/Fire Bolts", "Wands/Light", "Wands/Stone to Mud", "Wands/Darkness",
-  "Wands/Disable Traps", "Rods/Fire Bolts", "Rods/Lightning Bolts", "Rods/Acid Bolts", "Rods/Disable Traps",
-  "Rods/Light", "Staffs/Starlight",
+  "Wands/Lightning Bolts", "Wands/Fire Bolts", "Wands/Acid Bolts", "Wands/Light", "Wands/Stone to Mud",
+  "Wands/Darkness", "Wands/Disable Traps", "Rods/Lightning Bolts", "Rods/Disable Traps", "Rods/Light",
+  "Staffs/Starlight",
 ].map((k) => [k, BEAM_TRAIL]));
 
 // kind: create-menu "tval/kind" labels. with: monster summoned asleep beside
@@ -57,6 +61,8 @@ export const ROWS = [
   { kind: "Potions/Speed", expect: { message: /moving faster/ } },
 ];
 
-// Sweep-only overrides.
-export const SWEEP_ROWS = ["Small iron", "Large iron", "Small steel", "Large steel"].map((c) => (
-  { kind: `Chests/${c} chest`, dies: "its trap explodes, past a level-1 Warrior's 20 hp", expect: {} }));
+// Sweep-only overrides: carry is created and picked up first, for the use to act on.
+export const SWEEP_ROWS = [
+  { kind: "Scrolls/Recharging", carry: "Wands/Stinking Cloud", expect: {} },
+  { kind: "Scrolls/Identify Rune", carry: "Rings/Resist Poison", expect: {} }, // a rune the hero does not know
+];
