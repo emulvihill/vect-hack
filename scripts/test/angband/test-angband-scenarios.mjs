@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { KC_ENTER, bootAngband, fail } from "./angband-play.mjs";
-import { BASE, DIVERGES, NOT_EXERCISED, ON_FLOOR, ROWS, SWEEP_ROWS, USE } from "./angband-scenarios.mjs";
+import { BASE, DIVERGES, NOT_EXERCISED, ON_FLOOR, ROWS, SWEEP_ROWS, TEMPLATES, USE } from "./angband-scenarios.mjs";
 import { AngbandClassifier } from "../../../src/modules/angband/classifier.ts";
 import { GRID, GRID_FLAG, GRID_STRIDE } from "../../../src/modules/angband/mapRecords.ts";
 import { COLS, ROWS as TTY_ROWS } from "../../../src/modules/angband/grid.ts";
@@ -28,10 +28,32 @@ const CTRL_A = 1, CTRL_X = 24, KC_ESCAPE = 0xe000;
 // The TTY map (ui-term.h SCREEN_WID/SCREEN_ROWS): no last column, no status row.
 const COL_MAP = 13, MAP_RIGHT = COLS - 2, ROW_MAP = 1, MAP_BOTTOM = TTY_ROWS - 2;
 const BOLT = "*|/-\\"; // bolt_pict_wasm's text glyphs
+const gamedata = (f) => readFileSync(new URL(`../../../external/angband/lib/gamedata/${f}.txt`, import.meta.url), "utf8");
 // What a hallucination phantom can draw: any race's or kind's glyph (ui-map.c hallucinatory_*).
 const PHANTOM = new Set(["monster_base", "monster", "object", "object_base"].flatMap((f) =>
-  [...readFileSync(new URL(`../../../external/angband/lib/gamedata/${f}.txt`, import.meta.url), "utf8")
-    .matchAll(/^(?:glyph|graphics):(.)/gm)].map((m) => m[1])));
+  [...gamedata(f).matchAll(/^(?:glyph|graphics):(.)/gm)].map((m) => m[1])));
+// Each object.txt kind's first effect, under its menu tval (object_base name, "~" plural).
+const TVAL = Object.fromEntries([...gamedata("object_base").matchAll(/^name:([^:\n]+):(.+)$/gm)]
+  .map(([, type, name]) => [type, name.replace("~", "s")]));
+const OBJECTS = gamedata("object").split("\n\n").flatMap((b) => {
+  const name = b.match(/^name:(.*)$/m)?.[1], type = b.match(/^type:(.*)$/m)?.[1];
+  return name && type ? [{ tval: TVAL[type], name: name.replace("& ", "").replaceAll("~", ""), effect: b.match(/^effect:(.*)$/m)?.[1] }] : [];
+});
+/** A menu kind's first object.txt effect ("TYPE:PARAM:..."), or undefined. */
+function effectOf(kind) {
+  const [tval, label] = kind.split("/");
+  const same = OBJECTS.filter((o) => o.tval === tval);
+  const exact = same.filter((o) => o.name === label);
+  const hits = exact.length ? exact : same.filter((o) => o.name.startsWith(label));
+  return hits.length === 1 ? hits[0].effect : undefined;
+}
+/** The proof template for a used (not worn) kind's effect, and its key. */
+function templateOf(kind) {
+  const e = effectOf(kind)?.split(":");
+  if (!e || USE[kind.split("/")[0]] === "w") return null;
+  const key = [e.slice(0, 2).join(":"), e[0]].find((k) => TEMPLATES[k]);
+  return key ? { key, ...TEMPLATES[key] } : null;
+}
 // 66x22 map cells, each a phantom at two 1-in-128 rolls (cave-map.c): 23 expected, 52 is 6 sd above.
 const PHANTOM_CAP = 52;
 // A use the engine refused (cmd-obj.c, player-util.c, cmd-cave.c, player-attack.c), and the
@@ -220,13 +242,14 @@ function snapshot(s, since) {
 const EXPECT = {
   appears: (re, s) => s.near.some((c) => c.d === 1 && c.cell.category === "being" && re.test(c.text ?? "")),
   look: (re, s) => s.near.some((c) => re.test(c.text ?? "")),
+  hurt: (name, s) => !s.near.some((c) => c.text?.includes(name) && /\((unhurt|undamaged)/.test(c.text)), // target.c look_mon_desc
   effects: (n, s) => s.effects >= n,
   revealed: (_, s, b) => s.unseen < b.unseen,
   relit: (_, s, b) => s.inView > b.inView,
   moved: (_, s, b) => s.hero.x !== b.hero.x || s.hero.y !== b.hero.y,
   message: (re, s) => s.messages.some((m) => re.test(m)),
 };
-const READS_WITH = ["appears", "look"];
+const READS_WITH = ["appears", "look", "hurt"];
 
 async function saveExit(s) {
   await send(s, [CTRL_X], (line) => (/Press Return/.test(line) ? KC_ESCAPE : null)); // Escape skips the score list
@@ -254,59 +277,97 @@ const count = (n) => (n === "no more" ? 0 : /^an?$/.test(n) ? 1 : Number(n));
 const consumed = (ms, item) => ms.some((m) => {
   const n = m.match(/^You have (no more|an?|\d+) /)?.[1];
   return n !== undefined && count(n) === item.count - 1;
-});
+}) ? `the stack fell from ${item.count} to ${item.count - 1}` : null;
 /** inven_item_charges, one charge down. */
-const charged = (ms, item) => ms.includes(`You have ${item.charges - 1} charge${item.charges === 2 ? "" : "s"} remaining.`);
-/** What the engine prints only once it accepted the use, per use key (cmd-obj.c use_aux, obj-gear.c). */
+const charged = (ms, item) => (ms.includes(`You have ${item.charges - 1} charge${item.charges === 2 ? "" : "s"} remaining.`)
+  ? `charges fell from ${item.charges} to ${item.charges - 1}` : null);
+/** What the engine prints only once it accepted the use, per use key (cmd-obj.c use_aux,
+ * obj-gear.c), as the evidence the row reports; null when there is none. */
 const USED = {
   r: consumed, q: consumed, E: consumed, v: consumed, a: charged, u: charged,
-  w: (ms) => ms.some((m) => /^(You are wielding|You are shooting with|Your light source is|You are wearing) /.test(m)),
-  o: (ms) => ms.includes("You have picked the lock."),
+  w: (ms) => ms.find((m) => /^(You are wielding|You are shooting with|Your light source is|You are wearing) /.test(m)) ?? null,
+  o: (ms) => (ms.includes("You have picked the lock.") ? "its lock was picked" : null),
   // A zapped rod says nothing; its pack line reads "(charging)".
   z: async (ms, item, s) => {
     let pack = "";
     await send(s, ["i"], () => ((pack = s.engine.grid.toText()), KC_ESCAPE));
-    return pack.split("\n").some((l) => l.includes(item.name) && l.includes("(charging)"));
+    return pack.split("\n").some((l) => l.includes(item.name) && l.includes("(charging)")) ? "its pack line reads (charging)" : null;
   },
 };
 
-/** Use the item once: the first item prompt picks it by name (menus relabel),
- * a later one (enchant, identify, recharge) the first legal choice; a direction
- * with no target is east; a choice of effects takes the first; banishment
- * names kobolds. */
+/** The engine's own account of the item (obj-info.c, the I command): its
+ * "When ..." sentence, or for an item with no use effect what it lists. */
+async function inspect(s, kind, item) {
+  let text = null, name = null, floor = false;
+  await send(s, ["I"], (line) => {
+    const screen = s.engine.grid.toText();
+    if (screen.includes("(Press any key")) {
+      const lines = screen.split("(Press any key")[0].split("\n").map((l) => l.trim());
+      name = lines[0];
+      text = lines.slice(1).filter((l) => l && !/^(Created by|Can be destroyed|Your chance of success|You do not know|It cannot be harmed|Takes \d+ turns)/.test(l))
+        .join(" ").replace(/^It requires a target\. /, "");
+      return KC_ESCAPE;
+    }
+    if (!/which/i.test(line)) return null;
+    if (item) return choose(s, line, item, {});
+    if (/- for floor/.test(line) && !floor) return (floor = true), "-";
+    return [...screen.matchAll(/\s([a-z0-9])\) (.+)/g)][0]?.[1] ?? fail(`nothing to inspect at "${line}"`);
+  });
+  const sentence = (x) => x.match(/^.*?\.(?=\s|$)/)?.[0] ?? x;
+  const when = text?.match(/When .*?\.(?=\s|$)/)?.[0];
+  if (when) return when;
+  if (text) return `No effect to use; the engine says: ${sentence(text)}`;
+  if (name) return `No effect to use; the engine names it only: ${name}.`;
+  return fail(`the engine gave no description of ${kind}`);
+}
+
+/** The pack letter for the item, by name (menus relabel), switching to the quiver once if it is there. */
+function choose(s, line, item, state) {
+  // One item per line; a tag follows whitespace ("turns) " is not one).
+  const hit = [...s.engine.grid.toText().matchAll(/\s([a-z0-9])\) (.+)/g)].find(([, , text]) => text.startsWith(item.name));
+  if (hit) return hit[1];
+  if (state.quiver || !/\| for Quiver/.test(line)) fail(`${item.name} is not on offer`);
+  state.quiver = true;
+  return "|";
+}
+
+/** Use the item once: the first item prompt picks it, a later one (enchant,
+ * identify, recharge) the first legal choice; a direction with no target is
+ * east; a choice of effects takes the first; banishment names kobolds. What
+ * was answered is kept in s.how for the row's sentence. */
 function useOnce(s, kind, item, row) {
-  let picked = false, quiver = false;
+  const state = {};
+  let picked = false;
   return send(s, [USE[kind.split("/")[0]]], (line) => {
     if (/\[y\/n\]/.test(line)) return "y";
-    if (/^Direction/.test(line)) return row.with ? toward(s, row.with) : "6";
-    if (/^Which effect/.test(line)) return "a";
-    if (/^Choose a monster race/.test(line)) return "k";
+    if (/^Direction/.test(line)) return (s.how.add(row.with ? `aimed at the ${row.with}` : "aimed east")), row.with ? toward(s, row.with) : "6";
+    if (/^Which effect/.test(line)) return s.how.add("the first effect chosen"), "a";
+    if (/^Choose a monster race/.test(line)) return s.how.add("kobolds named to banish"), "k";
     if (!/which/i.test(line)) return null;
-    // One item per line; a tag follows whitespace ("turns) " is not one).
-    const items = [...s.engine.grid.toText().matchAll(/\s([a-z0-9])\) (.+)/g)];
-    if (picked) return items[0]?.[1] ?? fail(`nothing to choose at "${line}"`);
-    if (!item) fail(`"${line}" asked for an item used where it lies`);
-    const hit = items.find(([, , text]) => text.startsWith(item.name));
-    if (hit) {
-      picked = true;
-      return hit[1];
+    if (picked) {
+      s.how.add("the first legal item chosen at the second prompt");
+      return [...s.engine.grid.toText().matchAll(/\s([a-z0-9])\) (.+)/g)][0]?.[1] ?? fail(`nothing to choose at "${line}"`);
     }
-    if (quiver || !/\| for Quiver/.test(line)) fail(`${item.name} is not on offer`);
-    quiver = true;
-    return "|";
+    if (!item) fail(`"${line}" asked for an item used where it lies`);
+    const key = choose(s, line, item, state);
+    picked = key !== "|";
+    return key;
   });
 }
 
 /** Use the item until the engine shows it took effect: a refusal fails, a
  * failed device roll is retried (the RNG moves on), five tries at most. */
 async function use(s, kind, item, row) {
+  s.how = new Set();
   for (let tries = 1; ; tries++) {
     const from = s.messages.length;
     await useOnce(s, kind, item, row);
     const ms = s.messages.slice(from);
     const refused = ms.find((m) => REFUSED.test(m));
     if (refused) fail(`the engine refused the use: ${refused}`);
-    if (s.dead || await USED[USE[kind.split("/")[0]]](ms, item, s)) return;
+    if (s.dead) return "the hero died";
+    const evidence = await USED[USE[kind.split("/")[0]]](ms, item, s);
+    if (evidence) return tries > 1 ? `${evidence}, on try ${tries}` : evidence;
     if (!ms.some((m) => FAILED.test(m)) || tries === 5)
       fail(`no sign the use took effect after ${tries} tries: ${ms.join(" | ") || "no messages"}`);
   }
@@ -321,15 +382,21 @@ async function setup(row, base) {
   }
   if (row.carry) await create(s, row.carry);
   const item = await create(s, row.kind);
+  const effect = row.effect ?? await inspect(s, row.kind, item);
   if (row.with) await send(s, [CTRL_A, "n", row.with, KC_ENTER]);
   if (row.away) {
     const from = s.hero;
     const m = near(s, 1).find((c) => c.text?.includes(row.with)) ?? fail(`${row.with} was not summoned beside the hero`);
-    await send(s, [DIR[`${from.x - m.x},${from.y - m.y}`].repeat(row.away)]);
-    if (Math.max(Math.abs(s.hero.x - from.x), Math.abs(s.hero.y - from.y)) !== row.away)
-      fail(`could not step ${row.away} away from ${row.with}`);
+    // Back off along the line, up to `away` steps; a wall may stop it sooner, but one step is the least.
+    const dir = DIR[`${from.x - m.x},${from.y - m.y}`];
+    for (let i = 0; i < row.away; i++) {
+      const at0 = s.hero;
+      await send(s, [dir]);
+      if (s.hero.x === at0.x && s.hero.y === at0.y) break;
+    }
+    if (s.hero.x === from.x && s.hero.y === from.y) fail(`could not step away from ${row.with}`);
   }
-  return { blob: await saveExit(s), item };
+  return { blob: await saveExit(s), item, effect };
 }
 
 let selfChecked = false;
@@ -339,7 +406,8 @@ async function scenario(row, base) {
   for (const k of Object.keys(row.expect)) if (!EXPECT[k]) fail(`unknown expectation ${k}`);
   if (row.with && !READS_WITH.some((k) => k in row.expect)) fail(`summons ${row.with} but no expectation reads it`);
 
-  const { blob, item } = await setup(row, base);
+  if (row.via === undefined && (!row.effect || !row.proves)) fail("a hand row needs an effect and a proves sentence");
+  const { blob, item, effect } = await setup(row, base);
   if (args.includes("--save")) {
     const dir = new URL("../../../.scenarios/", import.meta.url);
     mkdirSync(dir, { recursive: true });
@@ -365,7 +433,7 @@ async function scenario(row, base) {
   const mark = { messages: s.messages.length, effects: s.effects.length };
   s.frames = [];
   s.fxSeen = s.effects.length;
-  await use(s, row.kind, item, row);
+  const evidence = await use(s, row.kind, item, row);
   if (s.quit) fail(`the engine quit mid-scenario: ${JSON.stringify(s.quit)}`);
   const after = snapshot(s, mark);
   const frames = s.frames;
@@ -394,7 +462,11 @@ async function scenario(row, base) {
   await s.engine.close();
   const bolts = new Set(frames.flatMap((f) => f.tty.map((b) => `${b.x},${b.y},${b.ch}`))).size;
   if ("effects" in row.expect && !bolts) fail("no bolt reached the TTY");
-  console.log(`OK: ${row.kind}: ${Object.keys(row.expect).join(", ")}; ${bolts} TTY bolt cells, ${after.effects} effects`);
+  const how = [...s.how].join(", ");
+  const proves = row.proves ?? `${item ? "Created, picked up" : "Created where it lies"}, saved and reloaded from its blob, `
+    + `then used with "${USE[tval]}"${how ? `, ${how}` : ""}; the engine accepted it (${evidence}), so this proves only `
+    + "that the view matched the TTY and the use was accepted, not the effect.";
+  return { effect, proves, detail: `${bolts} TTY bolt cells, ${after.effects} effects` };
 }
 
 /** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
@@ -418,7 +490,14 @@ async function listKinds(base) {
   return kinds;
 }
 
-const rowFor = (kind) => [...ROWS, ...SWEEP_ROWS].find((r) => r.kind === kind) ?? { kind, expect: {} };
+/** A hand row, else a generated one: a template's setup and expectation when its
+ * effect has one (the effect sentence still comes from the engine), else none. */
+function rowFor(kind) {
+  const hand = [...ROWS, ...SWEEP_ROWS].find((r) => r.kind === kind);
+  if (hand) return hand;
+  const { key = null, effect: _, ...fields } = templateOf(kind) ?? {};
+  return { expect: {}, ...fields, kind, via: key };
+}
 
 async function buildBase() {
   const s = await boot(null);
@@ -426,29 +505,30 @@ async function buildBase() {
   return saveExit(s);
 }
 
-/** One row, its failure as text; a failed row's engine is closed so the next can own the volume. */
+/** One row: its failure as text (null when it passed) and its two sentences.
+ * A failed row's engine is closed so the next can own the volume. */
 async function attempt(row, base) {
   try {
-    await scenario(row, base);
-    return null;
+    return { error: null, ...await scenario(row, base) };
   } catch (e) {
     await live?.engine.close().catch(() => {});
-    return String(e.message).replace(/^FAIL: /, "");
+    return { error: String(e.message).replace(/^FAIL: /, ""), effect: row.effect, proves: row.proves };
   }
 }
+const sentences = (r) => `  effect: ${r.effect ?? "(not reached)"}\n  proves: ${r.proves ?? "(not reached)"}`;
 
 if (args.includes("--child")) {
   const [dir, n] = args.slice(args.indexOf("--child") + 1);
   const base = readFileSync(join(dir, "base.vhsave"));
   for (const kind of JSON.parse(readFileSync(join(dir, `${n}.json`), "utf8"))) {
-    const error = await attempt(rowFor(kind), base);
-    console.log("ROW " + JSON.stringify({ kind, error }));
+    console.log("ROW " + JSON.stringify({ kind, ...await attempt(rowFor(kind), base) }));
   }
   process.exit(0);
 }
 
 /** Every table key names something the menus list, and every menu tval has a use or a reason. */
 function checkCoverage(kinds) {
+  for (const [key, tp] of Object.entries(TEMPLATES)) if (!tp.effect || !tp.proves) fail(`template ${key} needs an effect and a proves sentence`);
   const tvals = new Set(kinds.map((k) => k.split("/")[0]));
   for (const tval of tvals) if (!USE[tval] && !NOT_EXERCISED[tval]) fail(`menu tval ${tval} has no use key and no reason`);
   const rows = [...ROWS, ...SWEEP_ROWS];
@@ -469,7 +549,7 @@ if (args.includes("--sweep")) {
   const todo = kinds.filter((k) => !skipped.includes(k));
   // ~7.5 MB stays behind per engine instance: 50 rows per child, two at a time.
   const dir = mkdtempSync(join(tmpdir(), "vh-sweep-"));
-  const outcome = new Map();
+  const outcome = new Map(), said = new Map();
   const slices = [];
   for (let i = 0; i < todo.length; i += 50) slices.push(todo.slice(i, i + 50));
   try {
@@ -489,6 +569,7 @@ if (args.includes("--sweep")) {
         if (!line.startsWith("ROW ")) return;
         const r = JSON.parse(line.slice(4));
         outcome.set(r.kind, r.error);
+        said.set(r.kind, r);
         arm();
       });
       // A child that died or hung names the row it was on; the rest of its slice is "not reached".
@@ -515,12 +596,22 @@ if (args.includes("--sweep")) {
     const d = DIVERGES[kind];
     const verdict = error === null ? (d ? "FAIL (allow-listed but passed)" : "ok")
       : d?.error.test(error) ? `DIVERGES ${d.why}: ${error}` : `FAIL ${error}`;
-    console.log(`${kind}: ${verdict}`);
+    console.log(`${kind}: ${verdict}\n${sentences(said.get(kind) ?? {})}`);
     if (verdict.startsWith("FAIL")) bad.push(kind);
   }
   skipped.forEach((k) => console.log(`${k}: not exercised, ${why(k)}`));
   const ran = todo.filter((k) => outcome.has(k)).length;
   console.log(`${ran} rows run + ${skipped.length} not exercised = ${ran + skipped.length}; the menus list ${kinds.length}`);
+  // How each run row is proven, and the effects still without a template.
+  const how = todo.map((k) => ({ k, row: rowFor(k) }));
+  const byTemplate = how.filter(({ row }) => row.via);
+  const open = how.filter(({ row }) => row.via === null);
+  console.log(`${how.length - byTemplate.length - open.length} by a hand row, ${byTemplate.length} by an effect template, ${open.length} parity and acceptance only`);
+  for (const [key, n] of Object.entries(Object.groupBy(byTemplate, ({ row }) => row.via)).map(([k, v]) => [k, v.length]))
+    console.log(`  template ${key} (${n}): ${TEMPLATES[key].effect}`);
+  const bucket = (k) => ({ w: "(worn)", v: "(thrown)", o: "(opened)" })[USE[k.split("/")[0]]] ?? effectOf(k)?.split(":")[0] ?? "(no effect line)";
+  const untemplated = Object.groupBy(open, ({ k }) => bucket(k));
+  console.log("  untemplated: " + Object.entries(untemplated).sort((a, b) => b[1].length - a[1].length).map(([e, v]) => `${e} ${v.length}`).join(", "));
   if (ran + skipped.length !== kinds.length) fail("rows run and kinds not exercised do not add up to the menus");
   if (bad.length) fail(`${bad.length} sweep rows failed`);
   console.log(`OK: sweep of ${kinds.length} kinds; ${Object.keys(DIVERGES).length} allow-listed divergences`);
@@ -532,7 +623,8 @@ if (only && !(await listKinds(base)).includes(only)) fail(`no kind named "${only
 const rows = only ? [rowFor(only)] : ROWS;
 for (const row of rows) {
   try {
-    await scenario(row, base);
+    const r = await scenario(row, base);
+    console.log(`OK: ${row.kind}: ${Object.keys(row.expect).join(", ") || "acceptance"}; ${r.detail}\n${sentences(r)}`);
   } catch (e) {
     throw new Error(`FAIL: ${row.kind}: ${String(e.message).replace(/^FAIL: /, "")}`, { cause: e });
   }
