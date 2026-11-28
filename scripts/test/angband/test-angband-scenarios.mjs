@@ -1,6 +1,6 @@
 // Angband scenarios (rows in angband-scenarios.mjs): each row is set up from
 // one base save, persisted, then replayed from the persisted blob. At every
-// key wait the vector view (map records through the real classifier) must
+// command wait the vector view (map records through the real classifier) must
 // match the engine's own 80x24 TTY, every bolt the TTY draws must arrive as an
 // effect event, and the item must do what the row expects, read through the
 // view and the Look describe export. --only "<kind>" runs one row; --save
@@ -294,5 +294,5 @@ const first = await boot(null);
 await send(first, BASE);
 const base = await saveExit(first);
 for (const row of rows) await scenario(row, base);
-console.log(`OK: ${rows.length} Angband scenarios: the vector view matched the TTY at every key wait`);
+console.log(`OK: ${rows.length} Angband scenarios: the vector view matched the TTY at every command wait`);
 process.exit(0);
