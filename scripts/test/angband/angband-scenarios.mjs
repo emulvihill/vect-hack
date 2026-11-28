@@ -98,7 +98,7 @@ export const SWEEP_ROWS = [
 // generated row whose item is used, not worn. The row takes the fields.
 const HIT = { with: "red jelly", away: 3, expect: { effects: 1, hurt: "red jelly" },
   effect: "Strikes a monster with a projection.",
-  proves: "A red jelly (117 hp, never moves, no immunities) sleeps four cells away in line: aimed at it, the item must put effect cells in the stream, each matching the TTY, and Look must stop calling it unhurt, or it is gone." };
+  proves: "A red jelly (117 hp, never moves, no immunities) sleeps four cells away in line: aimed at it, the item must put effect cells in the stream, each matching the TTY, and Look must stop calling it undamaged (a jelly is not living), or it is gone." };
 const STATUS = (word) => ({ with: "floating eye", expect: { look: new RegExp(`floating eye \\(.*${word}`) },
   effect: `Leaves a monster ${word}.`,
   proves: `A floating eye (immune to fear only) sleeps beside the hero: aimed at it, the item must make Look describe it as ${word}, which it did not before.` });
