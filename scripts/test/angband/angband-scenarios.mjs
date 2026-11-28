@@ -10,11 +10,40 @@ export const BASE = [
   CTRL_A, "z20", ENTER,
 ];
 
-// Per-tval use key; the responder answers the item and direction prompts.
-export const USE = { Scrolls: "r", Potions: "q", Wands: "a", Rings: "w" };
+// Per-tval use key (ui-game.c); the responder answers the item and direction prompts.
+export const USE = {
+  Scrolls: "r", Potions: "q", Food: "E", Mushrooms: "E", Wands: "a", Rods: "z", Staffs: "u",
+  Shots: "v", Arrows: "v", Bolts: "v", Flasks: "v", Chests: "o",
+};
+for (const t of ["Rings", "Amulets", "Lights", "Diggers", "Bows", "Hafted weapons", "Polearms",
+  "Bladed weapons", "Boots", "Gloves", "Helms", "Crowns", "Shields", "Cloaks", "Soft Armors",
+  "Hard Armors", "Dragon Armors"]) USE[t] = "w";
+
+// Used where they lie: a chest is opened, not carried.
+export const ON_FLOOR = ["Chests"];
+
+// Tvals or kinds the sweep names but does not run, with the reason.
+export const NOT_EXERCISED = {
+  ...Object.fromEntries(["Magic Books", "Prayer Books", "Nature Books", "Shadow Books"]
+    .map((t) => [t, "a Warrior cannot cast from a book"])),
+  "Mushrooms/Turbulence": "4.2.6 gives it no effect, so eating it aborts the engine (assert in cmd-obj.c use_aux)",
+};
+
+// Sweep rows that fail because VectHack really differs from the TTY:
+// kind -> the divergence, and the failure it accounts for.
+const BEAM_TRAIL = {
+  why: "the TTY leaves a beam's * trail behind its head; the tap sends only the head (main-wasm.c on_bolt)",
+  error: /^the TTY drew "\*" at/,
+};
+export const DIVERGES = Object.fromEntries([
+  "Wands/Lightning Bolts", "Wands/Fire Bolts", "Wands/Light", "Wands/Stone to Mud", "Wands/Darkness",
+  "Wands/Disable Traps", "Rods/Fire Bolts", "Rods/Lightning Bolts", "Rods/Acid Bolts", "Rods/Disable Traps",
+  "Rods/Light", "Staffs/Starlight",
+].map((k) => [k, BEAM_TRAIL]));
 
 // kind: create-menu "tval/kind" labels. with: monster summoned asleep beside
 // the hero; away: steps back from it before saving. prep: used during setup.
+// dies: why the hero is meant to die. Every other menu kind runs generic checks only.
 export const ROWS = [
   { kind: "Scrolls/Detect Invisible", with: "clear icky thing",
     expect: { appears: /clear icky thing/, message: /presence of invisible/ } },
@@ -27,3 +56,7 @@ export const ROWS = [
   { kind: "Wands/Hold Monster", with: "floating eye", expect: { look: /floating eye \(.*held/ } },
   { kind: "Potions/Speed", expect: { message: /moving faster/ } },
 ];
+
+// Sweep-only overrides.
+export const SWEEP_ROWS = ["Small iron", "Large iron", "Small steel", "Large steel"].map((c) => (
+  { kind: `Chests/${c} chest`, dies: "its trap explodes, past a level-1 Warrior's 20 hp", expect: {} }));

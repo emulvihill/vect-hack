@@ -28,7 +28,8 @@ describe("engine projects", () => {
     for (const game of GAMES) {
       const expected = Object.entries(pkg.scripts).flatMap(([name, command]) => {
         const m = /^timeout (\d+) node scripts\/test\/([a-z]+)\/test-\2-[\w-]+\.mjs\b/.exec(command);
-        return m?.[2] === game ? [{ name, seconds: Number(m[1]) }] : [];
+        // --sweep is on demand by design (docs/TESTS.md); the same driver's rows stay registered.
+        return m?.[2] === game && !command.endsWith(" --sweep") ? [{ name, seconds: Number(m[1]) }] : [];
       });
       expect(expected.length, game).toBeGreaterThan(0);
       expect(engineScripts(game, pkg.scripts)).toEqual(expected);

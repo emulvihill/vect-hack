@@ -4,11 +4,17 @@
 // match the engine's own 80x24 TTY, every bolt the TTY draws must arrive as an
 // effect event, and the item must do what the row expects, read through the
 // view and the Look describe export. --only "<kind>" runs one row; --save
-// writes each persisted scenario to .scenarios/<slug>.vhsave for F4.
+// writes each persisted scenario to .scenarios/<slug>.vhsave for F4. --sweep
+// runs every kind the create menus list, in child processes (--child).
 import "fake-indexeddb/auto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { KC_ENTER, bootAngband, fail } from "./angband-play.mjs";
-import { BASE, ROWS, USE } from "./angband-scenarios.mjs";
+import { BASE, DIVERGES, NOT_EXERCISED, ON_FLOOR, ROWS, SWEEP_ROWS, USE } from "./angband-scenarios.mjs";
 import { AngbandClassifier } from "../../../src/modules/angband/classifier.ts";
 import { GRID, GRID_FLAG, GRID_STRIDE } from "../../../src/modules/angband/mapRecords.ts";
 import { COLS, ROWS as TTY_ROWS } from "../../../src/modules/angband/grid.ts";
@@ -29,16 +35,18 @@ const only = args.includes("--only") ? args[args.indexOf("--only") + 1] ?? fail(
 const at = (x, y) => y * 256 + x;
 // Left in the volume after each export: a boot that really loaded its blob has none.
 const CANARY = `${VOLUMES.angband.mountpoint}/save/canary`;
+let live = null; // the newest session, closed when its row fails
 
 async function boot(blob) {
   if (blob) await stashPendingImport(VOLUMES.angband.id, blob);
-  const s = { mirror: new Map(), hero: null, level: null, overlay: true, messages: [], effects: [],
-    frames: null, quit: null, wait: null, wake: null };
+  const s = live = { mirror: new Map(), hero: null, level: null, overlay: true, messages: [], effects: [],
+    frames: null, quit: null, dead: false, wait: null, wake: null };
   const wake = () => s.wake?.();
   s.engine = await bootAngband({
     onEvent: (ev) => {
       if (ev.name === "level") { s.level = ev; s.hero = null; s.mirror.clear(); }
       if (ev.name === "message") s.messages.push(ev.text);
+      if (ev.name === "message" && /^You die\./.test(ev.text)) s.dead = true;
       if (ev.name === "overlay") s.overlay = ev.active;
       if (ev.name === "flush" && s.frames && !s.overlay) {
         s.frames.push({ tty: ttyBolts(s), fx: s.effects.slice(s.fxSeen) });
@@ -75,6 +83,7 @@ async function send(s, keys, answer = () => null) {
   const queue = keys.flatMap((k) => (typeof k === "number" ? [k] : [...k]));
   for (let n = queue.length + 50; ; n--) {
     await idle(s);
+    if (s.dead) return; // the death screens are not play
     if (s.quit) {
       if (!s.quit.wasNull && s.quit.msg !== "user choice") fail(`the engine died: ${s.quit.msg}`);
       return;
@@ -95,9 +104,11 @@ async function send(s, keys, answer = () => null) {
 
 /** The menu letter whose label is `label`, or the one label it prefixes
  * either way (the two-column menus truncate). */
+const menu = (s) => [...s.engine.grid.toText().matchAll(/([a-zA-Z])\) (.+?)(?=\s{2,}|\s*$|[a-zA-Z]\) )/gm)]
+  .map(([, key, text]) => ({ key, text: text.trim() })).filter((i) => !/^All /.test(i.text)); // "All <tval>" is not a kind
+
 function pick(s, label) {
-  const items = [...s.engine.grid.toText().matchAll(/([a-zA-Z])\) (.+?)(?=\s{2,}|\s*$|[a-zA-Z]\) )/gm)]
-    .map(([, key, text]) => ({ key, text }));
+  const items = menu(s);
   const exact = items.filter((i) => i.text === label);
   const hits = exact.length ? exact : items.filter((i) => i.text.startsWith(label) || label.startsWith(i.text));
   if (hits.length !== 1) fail(`menu label "${label}" matched ${hits.map((h) => h.text).join(", ") || "nothing"}`);
@@ -122,11 +133,16 @@ function panel(s, lax) {
 /** Every TTY map cell the view draws differently. A blank has no colour. */
 function parity(s) {
   const g = s.engine.grid.cells, o = panel(s), bad = [];
+  // Hallucinating, map_info (cave-map.c) rolls a phantom on any grid, once for
+  // the TTY and once for the tap: only a blank TTY cell is comparable, and the
+  // tap's own phantoms are flagged.
+  const halluc = g[TTY_ROWS - 1].map((c) => c.ch).join("").includes("Halluc");
   for (let y = ROW_MAP; y <= MAP_BOTTOM; y++)
     for (let x = COL_MAP; x <= MAP_RIGHT; x++) {
       const wx = x - o.x, wy = y - o.y;
       if (wx < 0 || wy < 0 || wx >= s.level.width || wy >= s.level.height) continue;
-      const t = g[y][x], v = s.mirror.get(at(wx, wy))?.cell;
+      const t = g[y][x], m = s.mirror.get(at(wx, wy)), v = m?.cell;
+      if (halluc && (t.ch !== " " || m?.rec[GRID.FLAGS] & GRID_FLAG.HALLUCINATE)) continue;
       if (!v || v.ch !== t.ch || (t.ch !== " " && v.rgb !== t.rgb))
         bad.push(`(${wx},${wy}) TTY "${t.ch}" #${t.rgb.toString(16)} view "${v?.ch}" #${v?.rgb.toString(16)}`);
     }
@@ -142,6 +158,7 @@ function checkParity(s) {
 /** Bolt glyphs on the TTY map that the records do not explain, in world cells. */
 function ttyBolts(s) {
   const g = s.engine.grid.cells, o = panel(s, true), out = [];
+  if (g[TTY_ROWS - 1].map((c) => c.ch).join("").includes("Halluc")) return out; // phantoms, see parity()
   for (let y = ROW_MAP; y <= MAP_BOTTOM; y++)
     for (let x = COL_MAP; x <= MAP_RIGHT; x++) {
       const t = g[y][x], wx = x - o.x, wy = y - o.y;
@@ -207,14 +224,36 @@ async function create(s, kind) {
   const [tval, name] = kind.split("/");
   await send(s, [CTRL_A, "c"], (line) =>
     (/^What kind of object/.test(line) ? pick(s, tval) : /^What kind of/.test(line) ? pick(s, name) : null));
+  if (ON_FLOOR.includes(tval)) return null;
   const from = s.messages.length;
   await send(s, ["g"]);
-  const letter = s.messages.slice(from).map((m) => m.match(/^You have .* \(([a-z])\)\.$/)?.[1]).find(Boolean);
-  return letter ?? fail(`picking up ${kind} named no inventory letter: ${s.messages.slice(from).join(" | ")}`);
+  const got = s.messages.slice(from).map((m) => m.match(/^You have (.*) \(([a-z0-9])\)\.$/)).find(Boolean);
+  return got?.[1] ?? fail(`picking up ${kind} named no inventory slot: ${s.messages.slice(from).join(" | ")}`);
 }
 
-const use = (s, kind, letter, row) => send(s, [USE[kind.split("/")[0]]], (line) =>
-  (/\[y\/n\]/.test(line) ? "y" : /^Direction/.test(line) ? toward(s, row.with) : /which/i.test(line) ? letter : null));
+/** Use the item: the first item prompt picks it by name (menus relabel), any
+ * later one (enchant, recharge, identify) gets Escape; a direction with no
+ * target is east; a choice of effects takes the first; banishment is declined. */
+function use(s, kind, name, row) {
+  let asked = false, quiver = false;
+  return send(s, [USE[kind.split("/")[0]]], (line) => {
+    if (/\[y\/n\]/.test(line)) return "y";
+    if (/^Direction/.test(line)) return row.with ? toward(s, row.with) : "6";
+    if (/^Which effect/.test(line)) return "a";
+    if (/^Choose a monster race/.test(line)) return KC_ESCAPE;
+    if (!/which/i.test(line)) return null;
+    if (asked) return KC_ESCAPE;
+    // One item per line; a tag follows whitespace ("turns) " is not one).
+    const hit = [...s.engine.grid.toText().matchAll(/\s([a-z0-9])\) (.+)/g)].find(([, , text]) => text.startsWith(name));
+    if (hit) {
+      asked = true;
+      return hit[1];
+    }
+    if (quiver || !/\| for Quiver/.test(line)) fail(`${name} is not on offer`);
+    quiver = true;
+    return "|";
+  });
+}
 
 async function setup(row, base) {
   const s = await boot(base);
@@ -223,7 +262,7 @@ async function setup(row, base) {
     await use(s, row.prep, await create(s, row.prep), row);
     await send(s, ["R&", KC_ENTER]); // rest off the blindness
   }
-  const letter = await create(s, row.kind);
+  const name = await create(s, row.kind);
   if (row.with) await send(s, [CTRL_A, "n", row.with, KC_ENTER]);
   if (row.away) {
     const from = s.hero;
@@ -232,7 +271,7 @@ async function setup(row, base) {
     if (Math.max(Math.abs(s.hero.x - from.x), Math.abs(s.hero.y - from.y)) !== row.away)
       fail(`could not step ${row.away} away from ${row.with}`);
   }
-  return { blob: await saveExit(s), letter };
+  return { blob: await saveExit(s), name };
 }
 
 let selfChecked = false;
@@ -242,7 +281,7 @@ async function scenario(row, base) {
   for (const k of Object.keys(row.expect)) if (!EXPECT[k]) fail(`unknown expectation ${k}`);
   if (row.with && !READS_WITH.some((k) => k in row.expect)) fail(`summons ${row.with} but no expectation reads it`);
 
-  const { blob, letter } = await setup(row, base);
+  const { blob, name } = await setup(row, base);
   if (args.includes("--save")) {
     const dir = new URL("../../../.scenarios/", import.meta.url);
     mkdirSync(dir, { recursive: true });
@@ -268,7 +307,7 @@ async function scenario(row, base) {
   const mark = { messages: s.messages.length, effects: s.effects.length };
   s.frames = [];
   s.fxSeen = s.effects.length;
-  await use(s, row.kind, letter, row);
+  await use(s, row.kind, name, row);
   if (s.quit) fail(`the engine quit mid-scenario: ${JSON.stringify(s.quit)}`);
   const after = snapshot(s, mark);
   const frames = s.frames;
@@ -283,25 +322,120 @@ async function scenario(row, base) {
     if (!frames.slice(0, i + 2).some((f) => f.fx.some(same(b))))
       fail(`the TTY drew "${b.ch}" at (${b.x},${b.y}) with no matching effect event`);
   }));
-  if (!s.mirror.get(at(s.hero.x, s.hero.y))?.cell.hero || after.messages.some((m) => /You die/.test(m)))
-    fail(`the hero did not survive`);
+  if (s.dead !== !!row.dies) fail(s.dead ? `the hero died: ${after.messages.join(" | ")}` : "the hero was declared to die");
+  if (!s.dead && !s.mirror.get(at(s.hero.x, s.hero.y))?.cell.hero) fail("the hero is not on the map");
   for (const [k, v] of Object.entries(row.expect))
     if (!EXPECT[k](v, after, before)) fail(`${k} did not hold; messages: ${after.messages.join(" | ")}`);
 
-  await send(s, [CTRL_A, "X", "y"]);
-  if (s.quit?.msg !== "user choice") fail(`quit without saving ended as ${JSON.stringify(s.quit)}`);
+  if (!s.dead) await send(s, [CTRL_A, "X", "y"]);
+  if (!s.dead && s.quit?.msg !== "user choice") fail(`quit without saving ended as ${JSON.stringify(s.quit)}`);
   await s.engine.close();
   const bolts = new Set(frames.flatMap((f) => f.tty.map((b) => `${b.x},${b.y},${b.ch}`))).size;
   if ("effects" in row.expect && !bolts) fail("no bolt reached the TTY");
   console.log(`OK: ${row.kind}: ${Object.keys(row.expect).join(", ")}; ${bolts} TTY bolt cells, ${after.effects} effects`);
 }
 
-const rows = only ? ROWS.filter((r) => r.kind === only) : ROWS;
-if (!rows.length) fail(`no scenario named "${only}"`);
+/** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
+async function listKinds(base) {
+  const s = await boot(base);
+  await send(s, [KC_ENTER]);
+  let tvals = [];
+  await send(s, [CTRL_A, "c"], () => ((tvals = menu(s)), KC_ESCAPE));
+  const kinds = [];
+  for (const tval of tvals) {
+    let opened = false;
+    await send(s, [CTRL_A, "c"], (line) => {
+      if (/^What kind of object/.test(line)) return opened ? KC_ESCAPE : ((opened = true), tval.key);
+      if (!/^What kind of/.test(line)) return null;
+      kinds.push(...menu(s).map((i) => `${tval.text}/${i.text}`));
+      return KC_ESCAPE;
+    });
+  }
+  await send(s, [CTRL_A, "X", "y"]);
+  await s.engine.close();
+  return kinds;
+}
 
-const first = await boot(null);
-await send(first, BASE);
-const base = await saveExit(first);
+const rowFor = (kind) => [...ROWS, ...SWEEP_ROWS].find((r) => r.kind === kind) ?? { kind, expect: {} };
+
+async function buildBase() {
+  const s = await boot(null);
+  await send(s, BASE);
+  return saveExit(s);
+}
+
+/** One row, its failure as text; a failed row's engine is closed so the next can own the volume. */
+async function attempt(row, base) {
+  try {
+    await scenario(row, base);
+    return null;
+  } catch (e) {
+    await live?.engine.close().catch(() => {});
+    return String(e.message).replace(/^FAIL: /, "");
+  }
+}
+
+if (args.includes("--child")) {
+  const [dir, n] = args.slice(args.indexOf("--child") + 1);
+  const base = readFileSync(join(dir, "base.vhsave"));
+  for (const kind of JSON.parse(readFileSync(join(dir, `${n}.json`), "utf8"))) {
+    const error = await attempt(rowFor(kind), base);
+    console.log("ROW " + JSON.stringify({ kind, error }));
+  }
+  process.exit(0);
+}
+
+if (args.includes("--sweep")) {
+  const base = await buildBase();
+  const kinds = await listKinds(base);
+  const why = (k) => NOT_EXERCISED[k] ?? NOT_EXERCISED[k.split("/")[0]];
+  const skipped = kinds.filter(why);
+  const todo = kinds.filter((k) => !skipped.includes(k));
+  // ~7.5 MB stays behind per engine instance: 50 rows per child, two at a time.
+  const dir = mkdtempSync(join(tmpdir(), "vh-sweep-"));
+  writeFileSync(join(dir, "base.vhsave"), base);
+  const slices = [];
+  for (let i = 0; i < todo.length; i += 50) slices.push(todo.slice(i, i + 50));
+  slices.forEach((kinds, n) => writeFileSync(join(dir, `${n}.json`), JSON.stringify(kinds)));
+  const outcome = new Map();
+  const runSlice = (n) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--child", dir, String(n)],
+      { stdio: ["ignore", "pipe", "inherit"] });
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (line.startsWith("ROW ")) { const r = JSON.parse(line.slice(4)); outcome.set(r.kind, r.error); }
+    });
+    // A child that died names the row it died in; the rest of its slice is "not reached".
+    child.on("exit", (code, signal) => {
+      const lost = slices[n].find((k) => !outcome.has(k));
+      if (lost) outcome.set(lost, `the engine process died (${code ?? signal}) in this row`);
+      resolve();
+    });
+  });
+  let next = 0;
+  await Promise.all([0, 1].map(async () => { while (next < slices.length) await runSlice(next++); }));
+  rmSync(dir, { recursive: true });
+
+  const bad = [];
+  for (const kind of todo) {
+    const error = outcome.has(kind) ? outcome.get(kind) : "not reached: its child process died first";
+    const d = DIVERGES[kind];
+    const verdict = !error ? (d ? "FAIL (allow-listed but passed)" : "ok")
+      : d?.error.test(error) ? `DIVERGES ${d.why}: ${error}` : `FAIL ${error}`;
+    console.log(`${kind}: ${verdict}`);
+    if (verdict.startsWith("FAIL")) bad.push(kind);
+  }
+  skipped.forEach((k) => console.log(`${k}: not exercised, ${why(k)}`));
+  const ran = todo.filter((k) => outcome.has(k)).length;
+  console.log(`${ran} rows run + ${skipped.length} not exercised = ${ran + skipped.length}; the menus list ${kinds.length}`);
+  if (ran + skipped.length !== kinds.length) fail("rows run and kinds not exercised do not add up to the menus");
+  if (bad.length) fail(`${bad.length} sweep rows failed`);
+  console.log(`OK: sweep of ${kinds.length} kinds; ${Object.keys(DIVERGES).length} allow-listed divergences`);
+  process.exit(0);
+}
+
+const rows = only ? [rowFor(only)] : ROWS;
+
+const base = await buildBase();
 for (const row of rows) {
   try {
     await scenario(row, base);

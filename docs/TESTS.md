@@ -78,6 +78,8 @@ Module's worker-entry test boots against.
 | `test:angband-borg-death` | native retirement reaches a stable manual tombstone, Information inspection remains manual, and leaving the menu quits cleanly |
 | `test:angband-scenarios` | item scenarios, each booted from its persisted save and refused if it booted from anything else (`angband-scenarios.mjs`): at every command wait the classified map matches the engine's own TTY, every bolt it draws arrives as an effect, and each row's expectation holds through the view, Look or the message log |
 
+On demand, not in `npm test`: `npm run sweep:angband` runs every kind the create menus list through the same generic checks, in child processes; kinds not exercised and allow-listed divergences are named in `angband-scenarios.mjs`.
+
 ## Larn — `npm run test:larn`
 
 | Group | What it pins |
