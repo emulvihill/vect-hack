@@ -4,6 +4,9 @@
 # Headless bot gym output (scripts/dev/bot-gym.mjs): trajectories are large
 .gym/
 
+# Angband scenario saves (test-angband-scenarios.mjs --save), for F4
+.scenarios/
+
 # Node / web build
 node_modules/
 dist/

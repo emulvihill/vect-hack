@@ -1,5 +1,5 @@
 import type { Category, Cell } from "../../backplane/cell";
-import { GRID, GRID_FLAG, GRID_STRIDE } from "./mapRecords";
+import { GRID, GRID_FLAG, GRID_STRIDE } from "./mapRecords.ts";
 
 export const ANGBAND_COLS = 198;
 export const ANGBAND_ROWS = 66;

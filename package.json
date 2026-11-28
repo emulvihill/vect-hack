@@ -36,6 +36,7 @@
     "test:angband-borg": "timeout 120 node scripts/test/angband/test-angband-borg.mjs",
     "test:angband-borg-pace": "timeout 60 node scripts/test/angband/test-angband-borg-pace.mjs",
     "test:angband-borg-death": "timeout 120 node scripts/test/angband/test-angband-borg-death.mjs",
+    "test:angband-scenarios": "timeout 30 node scripts/test/angband/test-angband-scenarios.mjs",
     "test:angband": "vitest run --project engine-angband",
     "test:larn-boot": "timeout 120 node scripts/test/larn/test-larn-boot.mjs",
     "test:larn-seed": "timeout 240 node scripts/test/larn/test-larn-seed.mjs",
