@@ -25,5 +25,5 @@ export const ROWS = [
   { kind: "Scrolls/Phase Door", expect: { moved: true } },
   { kind: "Rings/See Invisible", with: "clear icky thing", expect: { appears: /clear icky thing/ } },
   { kind: "Wands/Hold Monster", with: "floating eye", expect: { look: /floating eye \(.*held/ } },
-  { kind: "Potions/Cure Light Wounds", expect: { message: /Cure Light Wounds/ } },
+  { kind: "Potions/Speed", expect: { message: /moving faster/ } },
 ];

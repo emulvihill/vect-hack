@@ -76,7 +76,7 @@ Module's worker-entry test boots against.
 | `test:angband-borg` | the built-in borg plays unattended, no fatal |
 | `test:angband-borg-pace` | with borg.txt's factor set as `?borg=<ms>` sets it, every inventory and store key waits the move pace, each pause holding the menu frame rather than the dungeon (the wrapper took the hook, the overlay order and the clock agree) |
 | `test:angband-borg-death` | native retirement reaches a stable manual tombstone, Information inspection remains manual, and leaving the menu quits cleanly |
-| `test:angband-scenarios` | item scenarios replayed from their persisted saves (`angband-scenarios.mjs`): at every command wait the classified map matches the engine's own TTY, every bolt it draws arrives as an effect, and the item's effect shows in the view and in Look |
+| `test:angband-scenarios` | item scenarios, each booted from its persisted save and refused if it booted from anything else (`angband-scenarios.mjs`): at every command wait the classified map matches the engine's own TTY, every bolt it draws arrives as an effect, and each row's expectation holds through the view, Look or the message log |
 
 ## Larn — `npm run test:larn`
 
