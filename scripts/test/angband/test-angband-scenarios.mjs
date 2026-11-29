@@ -19,6 +19,7 @@ import { BASE, NOT_EXERCISED, ON_FLOOR, ROWS, SWEEP_ROWS, TEMPLATES, USE } from 
 import { AngbandClassifier } from "../../../src/modules/angband/classifier.ts";
 import { GRID, GRID_FLAG, GRID_STRIDE } from "../../../src/modules/angband/mapRecords.ts";
 import { COLS, ROWS as TTY_ROWS } from "../../../src/modules/angband/grid.ts";
+import { terrainOf } from "../../../src/backplane/cell.ts";
 import { VOLUMES } from "../../../src/backplane/volumes.ts";
 import { stashPendingImport } from "../../../src/backplane/pendingImport.ts";
 
@@ -233,7 +234,7 @@ function snapshot(s, since) {
     near: near(s, 6),
     unseen: cells.filter((c) => c.cell.category === "unseen").length,
     inView: cells.filter((c) => c.rec[GRID.FLAGS] & GRID_FLAG.IN_VIEW).length,
-    terrain: new Map(cells.map((c) => [at(c.x, c.y), c.cell.category])),
+    terrain: new Map(cells.map((c) => [at(c.x, c.y), terrainOf(c.cell)])), // under a being or item, as the view builds it
     messages: s.messages.slice(since.messages),
     effects: s.effects.length - since.effects,
   };

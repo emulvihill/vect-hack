@@ -103,9 +103,9 @@ export const TEMPLATES = {
   // list-mon-timed.h: slowing and hasting get no saving throw.
   "PROJECT_LOS:MON_SLOW": STATUS("slowed", "used in its line of sight"), "PROJECT_LOS:MON_SPEED": STATUS("hasted", "used in its line of sight"),
   "PROJECT_LOS:DISP_UNDEAD": DISPEL, "PROJECT_LOS:DISP_EVIL": DISPEL, "PROJECT_LOS:DISP_ALL": DISPEL,
-  // effect-handler-general.c TELEPORT: the floor grid nearest 75-125 cells off.
+  // cmd-obj.c device boost only adds to the 100-cell dice; TELEPORT (effect-handler-general.c) moves that by under a quarter.
   "BOLT_STATUS:AWAY_ALL": { with: "floating eye", expect: { gone: "floating eye" }, effect: "Teleports a monster away.",
-    proves: "A floating eye (never moves) sleeps beside the hero: aimed at it, the item must leave nothing within six cells that Look names a floating eye; teleport other sends it to the floor grid nearest 75-125 cells off, never within six on this level." },
+    proves: "A floating eye (never moves) sleeps beside the hero: aimed at it, the item must leave nothing within six cells that Look names a floating eye; teleport other sends it to the floor grid nearest a distance of at least three quarters of 100 cells, so never within six on this level." },
   // mon-move.c multiply_monster: the clone takes any empty grid next to the original.
   "BOLT_STATUS:MON_CLONE": { with: "floating eye", expect: { more: "floating eye" }, effect: "Clones a monster.",
     proves: "A floating eye sleeps beside the hero in the open room: aimed at it, the item must make Look name a floating eye on more cells than before." },
