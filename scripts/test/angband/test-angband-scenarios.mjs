@@ -243,10 +243,11 @@ const EXPECT = {
   appears: (re, s) => s.near.some((c) => c.d === 1 && c.cell.category === "being" && re.test(c.text ?? "")),
   look: (re, s) => s.near.some((c) => re.test(c.text ?? "")),
   // target.c look_mon_desc; gone only when nothing names it and every drawn being can be described.
-  hurt: (name, s) => {
+  hurt: (name, s, b) => {
     const named = s.near.filter((c) => c.text?.includes(name));
     if (named.length) return named.every((c) => !/\((unhurt|undamaged)/.test(c.text));
     if (s.near.some((c) => c.cell.category === "being" && !c.text)) fail(`a being is drawn that the engine cannot describe`);
+    if (s === b) fail(`no ${name} in sight before the use`);
     return true;
   },
   effects: (n, s) => s.effects >= n,
@@ -408,8 +409,9 @@ async function setup(row, base) {
   return { blob: await saveExit(s), item };
 }
 
-/** The row's proves sentence with the distance its setup really reached. */
-const filled = (row) => row.proves?.replace("{distance}", row.distance);
+/** The row's proves sentence with the distance its setup really reached; none before it got there. */
+const filled = (row) => (row.proves?.includes("{distance}") && row.distance === undefined ? undefined
+  : row.proves?.replace("{distance}", row.distance));
 
 let selfChecked = false;
 async function scenario(row, base) {
@@ -482,7 +484,7 @@ async function scenario(row, base) {
   const bolts = new Set(frames.flatMap((f) => f.tty.map((b) => `${b.x},${b.y},${b.ch}`))).size;
   if ("effects" in row.expect && !bolts) fail("no bolt reached the TTY");
   const proves = filled(row) ?? `${row.accepted}, so this proves only that the view matched the TTY and the use was accepted, not the effect.`;
-  return { effect: row.seen, proves, trail: row.trail, detail: `${bolts} TTY bolt cells, ${after.effects} effects` };
+  return { effect: row.seen, proves, trail: row.trail };
 }
 
 /** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
@@ -534,7 +536,7 @@ async function attempt(row, base) {
       trail: row.trail };
   }
 }
-const sentences = (r) => `  effect: ${r.effect ?? "(not reached)"}\n  proves: ${r.proves ?? "(not reached)"}`;
+const said = (r) => `${r.kind}: ${verdict(r)}\n  effect: ${r.effect ?? "(not reached)"}\n  proves: ${r.proves ?? "(not reached)"}`;
 const trailed = (r) => (r.trail ? `the beam trail at ${r.trail} cells` : null);
 const verdict = (r) => (r.error !== null ? `FAIL ${r.error}${trailed(r) ? `; also ${trailed(r)}` : ""}`
   : trailed(r) ? `BEAM TRAIL: ${trailed(r)}; every other check held` : "ok");
@@ -575,7 +577,7 @@ if (args.includes("--sweep")) {
   // ~7.5 MB stays behind per engine instance: 50 rows per child, two at a time.
   const dir = mkdtempSync(join(tmpdir(), "vh-sweep-"));
   const result = new Map(), broken = [];
-  const report = (r) => { result.set(r.kind, r); console.log(`${r.kind}: ${verdict(r)}\n${sentences(r)}`); };
+  const report = (r) => { result.set(r.kind, r); console.log(said(r)); };
   const slices = [];
   for (let i = 0; i < todo.length; i += 50) slices.push(todo.slice(i, i + 50));
   try {
@@ -641,12 +643,9 @@ const base = await buildBase();
 if (only && !(await listKinds(base)).includes(only)) fail(`no kind named "${only}" in the create menus`);
 const rows = (only ? [only] : ROWS.map((r) => r.kind)).map(rowFor);
 for (const row of rows) {
-  try {
-    const r = await scenario(row, base);
-    console.log(`OK: ${row.kind}: ${Object.keys(row.expect).join(", ") || "acceptance"}; ${r.detail}${trailed(r) ? `; ${trailed(r)}` : ""}\n${sentences(r)}`);
-  } catch (e) {
-    throw new Error(`FAIL: ${row.kind}: ${String(e.message).replace(/^FAIL: /, "")}`, { cause: e });
-  }
+  const r = { kind: row.kind, ...await attempt(row, base) };
+  console.log(said(r));
+  if (r.error !== null) fail(`${row.kind}: ${r.error}`);
 }
 console.log(`OK: ${rows.length} Angband scenarios: the vector view matched the TTY at every command wait`);
 process.exit(0);
