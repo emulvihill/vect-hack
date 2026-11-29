@@ -233,6 +233,7 @@ function snapshot(s, since) {
     near: near(s, 6),
     unseen: cells.filter((c) => c.cell.category === "unseen").length,
     inView: cells.filter((c) => c.rec[GRID.FLAGS] & GRID_FLAG.IN_VIEW).length,
+    terrain: new Map(cells.map((c) => [at(c.x, c.y), c.cell.category])),
     messages: s.messages.slice(since.messages),
     effects: s.effects.length - since.effects,
   };
@@ -242,21 +243,26 @@ function snapshot(s, since) {
 const EXPECT = {
   appears: (re, s) => s.near.some((c) => c.d === 1 && c.cell.category === "being" && re.test(c.text ?? "")),
   look: (re, s) => s.near.some((c) => re.test(c.text ?? "")),
-  // target.c look_mon_desc; gone only when nothing names it and every drawn being can be described.
-  hurt: (name, s, b) => {
-    const named = s.near.filter((c) => c.text?.includes(name));
-    if (named.length) return named.every((c) => !/\((unhurt|undamaged)/.test(c.text));
-    if (s.near.some((c) => c.cell.category === "being" && !c.text)) fail(`a being is drawn that the engine cannot describe`);
-    if (s === b) fail(`no ${name} in sight before the use`);
-    return true;
-  },
+  hurt: (name, s, b) => naming(name, s, b).every((c) => !/\((unhurt|undamaged)/.test(c.text)), // target.c look_mon_desc
+  gone: (name, s, b) => !naming(name, s, b).length,
+  more: (name, s, b) => naming(name, s, b).length > naming(name, b, b).length,
   effects: (n, s) => s.effects >= n,
   revealed: (_, s, b) => s.unseen < b.unseen,
   relit: (_, s, b) => s.inView > b.inView,
+  darkened: (_, s, b) => s.inView < b.inView,
+  mined: (_, s, b) => [...b.terrain].some(([k, c]) => c === "wall" && s.terrain.get(k) === "floor"),
   moved: (_, s, b) => s.hero.x !== b.hero.x || s.hero.y !== b.hero.y,
   message: (re, s) => s.messages.some((m) => re.test(m)),
 };
-const READS_WITH = ["appears", "look", "hurt"];
+const READS_WITH = ["appears", "look", "hurt", "gone", "more"];
+/** The cells within six that name `name`, none when it is gone; it must be named before
+ * the use, and nothing counts as gone while a drawn being cannot be described. */
+function naming(name, s, b) {
+  const named = s.near.filter((c) => c.text?.includes(name));
+  if (!named.length && s.near.some((c) => c.cell.category === "being" && !c.text)) fail(`a being is drawn that the engine cannot describe`);
+  if (!named.length && s === b) fail(`no ${name} in sight before the use`);
+  return named;
+}
 
 async function saveExit(s) {
   await send(s, [CTRL_X], (line) => (/Press Return/.test(line) ? KC_ESCAPE : null)); // Escape skips the score list
@@ -376,6 +382,11 @@ async function use(s, kind, item, row) {
     const refused = ms.find((m) => REFUSED.test(m));
     if (refused) fail(`the engine refused the use: ${refused}`);
     const evidence = await USED[USE[kind.split("/")[0]]](ms, item, s);
+    if (evidence && status(s).includes("Blind")) { // what a use shows is read once the blindness it caused is rested off
+      await send(s, ["R&", KC_ENTER]);
+      if (status(s).includes("Blind")) fail("still blind after resting");
+      s.how.add("the blindness then rested off");
+    }
     if (evidence) return tries > 1 ? `${evidence}, on try ${tries}` : evidence;
     if (!ms.some((m) => FAILED.test(m)) || tries === 5)
       fail(`no sign the use took effect after ${tries} tries: ${ms.join(" | ") || "no messages"}`);
@@ -387,7 +398,6 @@ async function setup(row, base) {
   await send(s, [KC_ENTER]);
   if (row.prep) {
     await use(s, row.prep, await create(s, row.prep), row);
-    if (status(s).includes("Blind")) await send(s, ["R&", KC_ENTER]); // rest off the blindness
   }
   if (row.carry) row.carried = await create(s, row.carry);
   const item = await create(s, row.kind);

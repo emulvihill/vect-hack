@@ -87,9 +87,12 @@ export const SWEEP_ROWS = [
 const HIT = { with: "red jelly", away: 3, expect: { effects: 1, hurt: "red jelly" },
   effect: "Strikes a monster with a projection.",
   proves: "A red jelly (117 hp, never moves, no resistances) sleeps {distance} cells away in line: aimed at it, the item must put effect cells in the stream, each matching the TTY, and Look must stop calling it undamaged (a jelly is not living), or it is gone." };
-const STATUS = (word) => ({ with: "floating eye", expect: { look: new RegExp(`floating eye \\(.*${word}`) },
+const STATUS = (word, how = "aimed at it") => ({ with: "floating eye", expect: { look: new RegExp(`floating eye \\(.*${word}`) },
   effect: `Leaves a monster ${word}.`,
-  proves: `A floating eye (immune to fear only) sleeps beside the hero: aimed at it, the item must make Look describe it as ${word}, which it did not before.` });
+  proves: `A floating eye (immune to fear only) sleeps beside the hero: ${how}, the item must make Look describe it as ${word}, which it did not before.` });
+// project-mon.c project_monster_dispel: no saving throw.
+const DISPEL = { with: "zombified orc", expect: { hurt: "zombified orc" }, effect: "Hurts the monsters in line of sight it dispels.",
+  proves: "A zombified orc (undead and evil, about 50 hp, never afraid) is summoned beside the hero: used in its line of sight, the item must make Look stop calling it undamaged, or it is gone, which in one turn only death does." };
 const REVEALS = { expect: { revealed: true }, effect: "Reveals the map or what lies in it.",
   proves: "Used in the base room, it must leave fewer cells of the view unknown than before." };
 export const TEMPLATES = {
@@ -97,6 +100,20 @@ export const TEMPLATES = {
   "BOLT_AWARE:MON_SLOW": STATUS("slowed"), "BOLT_AWARE:MON_HOLD": STATUS("held"),
   "BOLT_AWARE:MON_CONF": STATUS("confused"), "BOLT_AWARE:MON_STUN": STATUS("stunned"),
   "BOLT_STATUS:MON_SPEED": STATUS("hasted"),
+  // list-mon-timed.h: slowing and hasting get no saving throw.
+  "PROJECT_LOS:MON_SLOW": STATUS("slowed", "used in its line of sight"), "PROJECT_LOS:MON_SPEED": STATUS("hasted", "used in its line of sight"),
+  "PROJECT_LOS:DISP_UNDEAD": DISPEL, "PROJECT_LOS:DISP_EVIL": DISPEL, "PROJECT_LOS:DISP_ALL": DISPEL,
+  // effect-handler-general.c TELEPORT: the floor grid nearest 75-125 cells off.
+  "BOLT_STATUS:AWAY_ALL": { with: "floating eye", expect: { gone: "floating eye" }, effect: "Teleports a monster away.",
+    proves: "A floating eye (never moves) sleeps beside the hero: aimed at it, the item must leave nothing within six cells that Look names a floating eye; teleport other sends it to the floor grid nearest 75-125 cells off, never within six on this level." },
+  // mon-move.c multiply_monster: the clone takes any empty grid next to the original.
+  "BOLT_STATUS:MON_CLONE": { with: "floating eye", expect: { more: "floating eye" }, effect: "Clones a monster.",
+    proves: "A floating eye sleeps beside the hero in the open room: aimed at it, the item must make Look name a floating eye on more cells than before." },
+  DARKEN_AREA: { expect: { darkened: true }, effect: "Darkens the user's room.",
+    proves: "Used in the lit base room, then the blindness it causes rested off, fewer cells must be in view than before." },
+  // project-feat.c KILL_WALL: granite always turns to mud, permanent rock never.
+  "LINE:KILL_WALL": { expect: { mined: true }, effect: "Turns a wall to mud.",
+    proves: "Aimed east across the base room, a cell the view drew as wall before must be drawn as floor after." },
   MAP_AREA: REVEALS, LIGHT_LEVEL: REVEALS, DETECT_ORE: REVEALS,
   DETECT_INVISIBLE_MONSTERS: { with: "clear icky thing", expect: { appears: /clear icky thing/ },
     effect: "Detects invisible monsters nearby.",
