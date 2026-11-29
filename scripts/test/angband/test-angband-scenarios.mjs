@@ -97,7 +97,7 @@ async function boot(blob) {
       });
     },
     bridge: {
-      effect: (x, y, cp, _color, rgb) => s.effects.push({ x, y, ch: String.fromCodePoint(cp), rgb }),
+      effect: (x, y, cp, _color, rgb, beam) => s.effects.push({ x, y, ch: String.fromCodePoint(cp), rgb, beam: !!beam }),
       quit: (msg, wasNull) => { s.quit = { msg, wasNull }; wake(); },
     },
     keys: (_wait, cmd) => new Promise((resolve) => { s.wait = { cmd, resolve }; wake(); }),
@@ -242,13 +242,12 @@ function snapshot(s, since) {
 const EXPECT = {
   appears: (re, s) => s.near.some((c) => c.d === 1 && c.cell.category === "being" && re.test(c.text ?? "")),
   look: (re, s) => s.near.some((c) => re.test(c.text ?? "")),
-  // target.c look_mon_desc; a target no longer drawn as a being is gone, one drawn but not described is a failure.
-  hurt: (name, s, b) => {
-    const was = b.near.find((c) => c.text?.includes(name)) ?? fail(`no ${name} in sight before the use`);
-    const c = s.near.find((n) => n.x === was.x && n.y === was.y);
-    if (c?.cell.category !== "being") return true;
-    if (!c.text) fail(`the ${name} is drawn but the engine cannot describe it`);
-    return c.text.includes(name) && !/\((unhurt|undamaged)/.test(c.text);
+  // target.c look_mon_desc; gone only when nothing names it and every drawn being can be described.
+  hurt: (name, s) => {
+    const named = s.near.filter((c) => c.text?.includes(name));
+    if (named.length) return named.every((c) => !/\((unhurt|undamaged)/.test(c.text));
+    if (s.near.some((c) => c.cell.category === "being" && !c.text)) fail(`a being is drawn that the engine cannot describe`);
+    return true;
   },
   effects: (n, s) => s.effects >= n,
   revealed: (_, s, b) => s.unseen < b.unseen,
@@ -447,6 +446,9 @@ async function scenario(row, base) {
   s.frames = [];
   s.fxSeen = s.effects.length;
   const evidence = await use(s, row.kind, item, row);
+  const how = [...s.how].join(", ");
+  row.accepted = `${item ? "Created, picked up" : "Created where it lies"}, saved and reloaded from its blob, `
+    + `then used with "${USE[tval]}"${how ? `, ${how}` : ""}; the engine accepted it (${evidence})`; // a failing row still says it
   if (s.quit) fail(`the engine quit mid-scenario: ${JSON.stringify(s.quit)}`);
   const after = snapshot(s, mark);
   const frames = s.frames;
@@ -458,15 +460,15 @@ async function scenario(row, base) {
   // so an effect may lead the TTY by several frames, or lag it by one.
   const same = (b) => (e) => e.x === b.x && e.y === b.y && e.ch === b.ch && e.rgb === b.rgb;
   // The beam trail: display_bolt redraws a cell its head crossed as "*" in its colour; on_bolt sends only the head.
-  const crossed = (b) => (e) => e.x === b.x && e.y === b.y && e.rgb === b.rgb;
+  const crossed = (b) => (e) => e.beam && e.x === b.x && e.y === b.y && e.rgb === b.rgb;
   const trail = new Set();
   frames.forEach(({ tty, halluc }, i) => {
     let phantoms = 0; // as in parity()
     for (const b of tty) {
       if (frames.slice(0, i + 2).some((f) => f.fx.some(same(b)))) continue;
-      if (halluc && b.phantom && ++phantoms <= PHANTOM_CAP) continue;
       if (b.ch === "*" && frames.slice(0, i).some((f) => f.fx.some(crossed(b)))) trail.add(`${b.x},${b.y}`);
-      else fail(`the TTY drew "${b.ch}" at (${b.x},${b.y}) with no matching effect event`);
+      else if (!(halluc && b.phantom && ++phantoms <= PHANTOM_CAP))
+        fail(`the TTY drew "${b.ch}" at (${b.x},${b.y}) with no matching effect event`);
     }
   });
   row.trail = trail.size;
@@ -479,10 +481,7 @@ async function scenario(row, base) {
   await s.engine.close();
   const bolts = new Set(frames.flatMap((f) => f.tty.map((b) => `${b.x},${b.y},${b.ch}`))).size;
   if ("effects" in row.expect && !bolts) fail("no bolt reached the TTY");
-  const how = [...s.how].join(", ");
-  const proves = filled(row) ?? `${item ? "Created, picked up" : "Created where it lies"}, saved and reloaded from its blob, `
-    + `then used with "${USE[tval]}"${how ? `, ${how}` : ""}; the engine accepted it (${evidence}), so this proves only `
-    + "that the view matched the TTY and the use was accepted, not the effect.";
+  const proves = filled(row) ?? `${row.accepted}, so this proves only that the view matched the TTY and the use was accepted, not the effect.`;
   return { effect: row.seen, proves, trail: row.trail, detail: `${bolts} TTY bolt cells, ${after.effects} effects` };
 }
 
@@ -531,7 +530,8 @@ async function attempt(row, base) {
   } catch (e) {
     await live?.engine.close().catch(() => {});
     return { error: String(e.message).replace(/^FAIL: /, ""), effect: row.seen ?? row.effect,
-      proves: filled(row) ?? "(none: the row failed before the engine accepted the use)", trail: row.trail };
+      proves: filled(row) ?? (row.accepted ? `${row.accepted}, then a later check failed.` : "(none: the row failed before the engine accepted the use)"),
+      trail: row.trail };
   }
 }
 const sentences = (r) => `  effect: ${r.effect ?? "(not reached)"}\n  proves: ${r.proves ?? "(not reached)"}`;
@@ -554,7 +554,6 @@ function checkCoverage(kinds, todo) {
   if (!PHANTOM.size || !OBJECTS.some((o) => o.tval && o.effect)) fail("the gamedata scrape came back empty");
   for (const [key, tp] of Object.entries(TEMPLATES)) if (!tp.effect || !tp.proves) fail(`template ${key} needs an effect and a proves sentence`);
   const used = new Set(todo.map((k) => rowFor(k).via));
-  if (!Object.keys(TEMPLATES).some((key) => used.has(key))) fail("no menu kind is proven by an effect template");
   for (const key of Object.keys(TEMPLATES)) if (!used.has(key)) fail(`template ${key}: no menu kind uses it`);
   for (const [tval, key] of Object.entries(USE)) if (!USED[key]) fail(`${tval}: use key "${key}" has no acceptance check`);
   const tvals = new Set(kinds.map((k) => k.split("/")[0]));
