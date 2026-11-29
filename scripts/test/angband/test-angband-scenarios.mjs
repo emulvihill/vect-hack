@@ -164,7 +164,7 @@ const hallucinating = (s) => status(s).includes("Halluc");
 /** A TTY phantom: a race or kind glyph where the view shows terrain. */
 const phantom = (t, v) => PHANTOM.has(t.ch) && v && v.category !== "being" && v.category !== "item";
 
-/** TTY map cells the view draws differently; phantoms roll apart: the tap's are skipped, the TTY's capped while hallucinating. */
+/** TTY map cells the view draws differently (a blank has no colour); phantoms roll apart: the tap's are skipped, the TTY's capped while hallucinating. */
 function parity(s) {
   const g = s.engine.grid.cells, o = panel(s), bad = [], halluc = hallucinating(s);
   let phantoms = 0;
@@ -495,7 +495,7 @@ async function listKinds(base) {
   return kinds;
 }
 
-/** The hand row, else a generated one with its template's fields; via says which: "hand", the template key or "acceptance". */
+/** The hand row, else a generated one with its template's fields bar the effect, which the engine states; via says which: "hand", the template key or "acceptance". */
 function rowFor(kind) {
   const hand = ROWS.find((r) => r.kind === kind);
   if (hand) return { ...hand, via: "hand" };
