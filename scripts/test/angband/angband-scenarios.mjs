@@ -33,22 +33,10 @@ export const NOT_EXERCISED = {
     "it offers only known curses of power 1-99, and on DL1 Curse Armour rolls power 10 x m_bonus(9, 1), nearly always 0"])),
 };
 
-// Sweep rows that fail because VectHack really differs from the TTY:
-// kind -> the divergence, and the failure it accounts for.
-const BEAM_TRAIL = {
-  why: "the TTY leaves a beam's * trail behind its head; the tap sends only the head (main-wasm.c on_bolt)",
-  error: /^the TTY drew "\*" at/,
-};
-export const DIVERGES = Object.fromEntries([
-  "Wands/Lightning Bolts", "Wands/Light", "Wands/Stone to Mud",
-  "Wands/Darkness", "Wands/Disable Traps", "Rods/Lightning Bolts", "Rods/Disable Traps", "Rods/Light",
-  "Staffs/Starlight",
-].map((k) => [k, BEAM_TRAIL]));
-
 // kind: create-menu "tval/kind" labels. effect: what the item does (object.txt);
 // proves: the setup and before/after that shows it, which the other fields build.
 // with: monster summoned asleep beside the hero; away: steps back from it, up
-// to that many (a wall may stop it), before saving. prep: used during setup. dies: why the hero is meant to die.
+// to that many (a wall may stop it), before saving. prep: used during setup.
 export const ROWS = [
   { kind: "Scrolls/Detect Invisible", with: "clear icky thing",
     effect: "Detects invisible monsters in the area around the reader (DETECT_INVISIBLE_MONSTERS).",
@@ -84,10 +72,10 @@ export const ROWS = [
     expect: { message: /moving faster/ } },
 ];
 
-// Sweep-only overrides: carry is created and picked up first, for the use to act on.
+// Sweep-only overrides: carry is created and picked up first, then chosen at the use's second prompt.
 export const SWEEP_ROWS = [
   { kind: "Scrolls/Recharging", carry: "Wands/Stinking Cloud", expect: {},
-    effect: "Adds charges to a wand or staff, at a risk of destroying it (RECHARGE:6).",
+    effect: "Adds charges to a wand or staff, at a risk of destroying it (RECHARGE, dice 6).",
     proves: "A Wand of Stinking Cloud is carried and chosen at the second prompt; only parity and the engine consuming the scroll are checked, not the charges." },
   { kind: "Scrolls/Identify Rune", carry: "Rings/Resist Poison", expect: {},
     effect: "Reveals one unknown rune on an item (IDENTIFY).",
@@ -98,7 +86,7 @@ export const SWEEP_ROWS = [
 // generated row whose item is used, not worn. The row takes the fields.
 const HIT = { with: "red jelly", away: 3, expect: { effects: 1, hurt: "red jelly" },
   effect: "Strikes a monster with a projection.",
-  proves: "A red jelly (117 hp, never moves, no immunities) sleeps {distance} cells away in line: aimed at it, the item must put effect cells in the stream, each matching the TTY, and Look must stop calling it undamaged (a jelly is not living), or it is gone." };
+  proves: "A red jelly (117 hp, never moves, no resistances) sleeps {distance} cells away in line: aimed at it, the item must put effect cells in the stream, each matching the TTY, and Look must stop calling it undamaged (a jelly is not living), or it is gone." };
 const STATUS = (word) => ({ with: "floating eye", expect: { look: new RegExp(`floating eye \\(.*${word}`) },
   effect: `Leaves a monster ${word}.`,
   proves: `A floating eye (immune to fear only) sleeps beside the hero: aimed at it, the item must make Look describe it as ${word}, which it did not before.` });

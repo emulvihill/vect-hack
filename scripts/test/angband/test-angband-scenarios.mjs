@@ -2,7 +2,8 @@
 // one base save, persisted, then replayed from the persisted blob. At every
 // command wait the vector view (map records through the real classifier) must
 // match the engine's own 80x24 TTY, every bolt the TTY draws must arrive as an
-// effect event, and the item must do what the row expects, read through the
+// effect event (a beam's trail is reported by name), the engine must show the
+// use took effect, and the item must do what the row expects, read through the
 // view and the Look describe export. --only "<kind>" runs one row; --save
 // writes each persisted scenario to .scenarios/<slug>.vhsave for F4. --sweep
 // runs every kind the create menus list, in child processes (--child).
@@ -14,7 +15,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { KC_ENTER, bootAngband, fail } from "./angband-play.mjs";
-import { BASE, DIVERGES, NOT_EXERCISED, ON_FLOOR, ROWS, SWEEP_ROWS, TEMPLATES, USE } from "./angband-scenarios.mjs";
+import { BASE, NOT_EXERCISED, ON_FLOOR, ROWS, SWEEP_ROWS, TEMPLATES, USE } from "./angband-scenarios.mjs";
 import { AngbandClassifier } from "../../../src/modules/angband/classifier.ts";
 import { GRID, GRID_FLAG, GRID_STRIDE } from "../../../src/modules/angband/mapRecords.ts";
 import { COLS, ROWS as TTY_ROWS } from "../../../src/modules/angband/grid.ts";
@@ -118,12 +119,16 @@ async function send(s, keys, answer = () => null) {
   const queue = keys.flatMap((k) => (typeof k === "number" ? [k] : [...k]));
   for (let n = queue.length + 50; ; n--) {
     await idle(s);
-    if (s.dead) return; // the death screens are not play
+    if (s.dead) fail(`the hero died: ${s.messages.slice(-3).join(" | ")}`); // no row plays the death screens
     if (s.quit) {
       if (!s.quit.wasNull && s.quit.msg !== "user choice") fail(`the engine died: ${s.quit.msg}`);
       return;
     }
-    if (s.wait.cmd && !s.overlay) checkParity(s); // mid-command (-more-) frames may lag by a cell
+    if (s.wait.cmd && !s.overlay) { // mid-command (-more-) frames may lag by a cell
+      s.parityChecks = (s.parityChecks ?? 0) + 1;
+      const bad = parity(s);
+      if (bad.length) fail(`map parity at "${top(s)}": ${bad.length} cells, ${bad.slice(0, 5).join("; ")}`);
+    }
     const line = top(s);
     let key;
     if (line.includes("-more-")) key = KC_ENTER;
@@ -171,8 +176,9 @@ const hallucinating = (s) => status(s).includes("Halluc");
 const phantom = (t, v) => PHANTOM.has(t.ch) && v && v.category !== "being" && v.category !== "item";
 
 /** Every TTY map cell the view draws differently. A blank has no colour.
- * Hallucinating, map_info rolls phantoms for the TTY and the tap apart: the
- * tap's are flagged and skipped, the TTY's tolerated up to PHANTOM_CAP. */
+ * map_info rolls phantoms for the TTY and the tap apart: a cell the tap flags
+ * HALLUCINATE is skipped, and while the status bar says Halluc a TTY phantom
+ * over terrain is tolerated up to PHANTOM_CAP. */
 function parity(s) {
   const g = s.engine.grid.cells, o = panel(s), bad = [], halluc = hallucinating(s);
   let phantoms = 0;
@@ -187,12 +193,6 @@ function parity(s) {
       bad.push(`(${wx},${wy}) TTY "${t.ch}" #${t.rgb.toString(16)} view "${v?.ch}" #${v?.rgb.toString(16)}`);
     }
   return bad;
-}
-
-function checkParity(s) {
-  s.parityChecks = (s.parityChecks ?? 0) + 1;
-  const bad = parity(s);
-  if (bad.length) fail(`map parity at "${top(s)}": ${bad.length} cells, ${bad.slice(0, 5).join("; ")}`);
 }
 
 /** Bolt glyphs on the TTY map that the records do not explain, in world cells. */
@@ -242,7 +242,14 @@ function snapshot(s, since) {
 const EXPECT = {
   appears: (re, s) => s.near.some((c) => c.d === 1 && c.cell.category === "being" && re.test(c.text ?? "")),
   look: (re, s) => s.near.some((c) => re.test(c.text ?? "")),
-  hurt: (name, s) => !s.near.some((c) => c.text?.includes(name) && /\((unhurt|undamaged)/.test(c.text)), // target.c look_mon_desc
+  // target.c look_mon_desc; a target no longer drawn as a being is gone, one drawn but not described is a failure.
+  hurt: (name, s, b) => {
+    const was = b.near.find((c) => c.text?.includes(name)) ?? fail(`no ${name} in sight before the use`);
+    const c = s.near.find((n) => n.x === was.x && n.y === was.y);
+    if (c?.cell.category !== "being") return true;
+    if (!c.text) fail(`the ${name} is drawn but the engine cannot describe it`);
+    return c.text.includes(name) && !/\((unhurt|undamaged)/.test(c.text);
+  },
   effects: (n, s) => s.effects >= n,
   revealed: (_, s, b) => s.unseen < b.unseen,
   relit: (_, s, b) => s.inView > b.inView,
@@ -332,9 +339,10 @@ function choose(s, line, item, state) {
 }
 
 /** Use the item once: the first item prompt picks it, a later one (enchant,
- * identify, recharge) the first legal choice; a direction with no target is
- * east; a choice of effects takes the first; banishment names kobolds. What
- * was answered is kept in s.how for the row's sentence. */
+ * identify, recharge) the row's carried item, else the first legal choice; a
+ * direction with no target is east; a choice of effects takes the first;
+ * banishment names kobolds. What was answered is kept in s.how for the row's
+ * sentence. */
 function useOnce(s, kind, item, row) {
   const state = {};
   let picked = false;
@@ -344,6 +352,8 @@ function useOnce(s, kind, item, row) {
     if (/^Which effect/.test(line)) return s.how.add("the first effect chosen"), "a";
     if (/^Choose a monster race/.test(line)) return s.how.add("kobolds named to banish"), "k";
     if (!/which/i.test(line)) return null;
+    if (picked && row.carried) // in the pack: no quiver switch
+      return s.how.add(`${row.carried.name} chosen at the second prompt`), choose(s, line, row.carried, { quiver: true });
     if (picked) {
       s.how.add("the first legal item chosen at the second prompt");
       return [...s.engine.grid.toText().matchAll(/\s([a-z0-9])\) (.+)/g)][0]?.[1] ?? fail(`nothing to choose at "${line}"`);
@@ -365,7 +375,6 @@ async function use(s, kind, item, row) {
     const ms = s.messages.slice(from);
     const refused = ms.find((m) => REFUSED.test(m));
     if (refused) fail(`the engine refused the use: ${refused}`);
-    if (s.dead) return "the hero died";
     const evidence = await USED[USE[kind.split("/")[0]]](ms, item, s);
     if (evidence) return tries > 1 ? `${evidence}, on try ${tries}` : evidence;
     if (!ms.some((m) => FAILED.test(m)) || tries === 5)
@@ -380,7 +389,7 @@ async function setup(row, base) {
     await use(s, row.prep, await create(s, row.prep), row);
     if (status(s).includes("Blind")) await send(s, ["R&", KC_ENTER]); // rest off the blindness
   }
-  if (row.carry) await create(s, row.carry);
+  if (row.carry) row.carried = await create(s, row.carry);
   const item = await create(s, row.kind);
   row.seen = row.effect ?? await inspect(s, row.kind, item); // kept on the row: a failing row still reports it
   if (row.with) await send(s, [CTRL_A, "n", row.with, KC_ENTER]);
@@ -410,7 +419,7 @@ async function scenario(row, base) {
   for (const k of Object.keys(row.expect)) if (!EXPECT[k]) fail(`unknown expectation ${k}`);
   if (row.with && !READS_WITH.some((k) => k in row.expect)) fail(`summons ${row.with} but no expectation reads it`);
 
-  if (row.via === undefined && (!row.effect || !row.proves)) fail("a hand row needs an effect and a proves sentence");
+  if (row.via === "hand" && (!row.effect || !row.proves)) fail("a hand row needs an effect and a proves sentence");
   const { blob, item } = await setup(row, base);
   if (args.includes("--save")) {
     const dir = new URL("../../../.scenarios/", import.meta.url);
@@ -448,21 +457,25 @@ async function scenario(row, base) {
   // A blast's events all come with its first frame while the TTY grows it,
   // so an effect may lead the TTY by several frames, or lag it by one.
   const same = (b) => (e) => e.x === b.x && e.y === b.y && e.ch === b.ch && e.rgb === b.rgb;
+  // The beam trail: display_bolt redraws a cell its head crossed as "*" in its colour; on_bolt sends only the head.
+  const crossed = (b) => (e) => e.x === b.x && e.y === b.y && e.rgb === b.rgb;
+  const trail = new Set();
   frames.forEach(({ tty, halluc }, i) => {
     let phantoms = 0; // as in parity()
     for (const b of tty) {
       if (frames.slice(0, i + 2).some((f) => f.fx.some(same(b)))) continue;
       if (halluc && b.phantom && ++phantoms <= PHANTOM_CAP) continue;
-      fail(`the TTY drew "${b.ch}" at (${b.x},${b.y}) with no matching effect event`);
+      if (b.ch === "*" && frames.slice(0, i).some((f) => f.fx.some(crossed(b)))) trail.add(`${b.x},${b.y}`);
+      else fail(`the TTY drew "${b.ch}" at (${b.x},${b.y}) with no matching effect event`);
     }
   });
-  if (s.dead !== !!row.dies) fail(s.dead ? `the hero died: ${after.messages.join(" | ")}` : "the hero was declared to die");
-  if (!s.dead && !s.mirror.get(at(s.hero.x, s.hero.y))?.cell.hero) fail("the hero is not on the map");
+  row.trail = trail.size;
+  if (!s.mirror.get(at(s.hero.x, s.hero.y))?.cell.hero) fail("the hero is not on the map");
   for (const [k, v] of Object.entries(row.expect))
     if (!EXPECT[k](v, after, before)) fail(`${k} did not hold; messages: ${after.messages.join(" | ")}`);
 
-  if (!s.dead) await send(s, [CTRL_A, "X", "y"]);
-  if (!s.dead && s.quit?.msg !== "user choice") fail(`quit without saving ended as ${JSON.stringify(s.quit)}`);
+  await send(s, [CTRL_A, "X", "y"]);
+  if (s.quit?.msg !== "user choice") fail(`quit without saving ended as ${JSON.stringify(s.quit)}`);
   await s.engine.close();
   const bolts = new Set(frames.flatMap((f) => f.tty.map((b) => `${b.x},${b.y},${b.ch}`))).size;
   if ("effects" in row.expect && !bolts) fail("no bolt reached the TTY");
@@ -470,7 +483,7 @@ async function scenario(row, base) {
   const proves = filled(row) ?? `${item ? "Created, picked up" : "Created where it lies"}, saved and reloaded from its blob, `
     + `then used with "${USE[tval]}"${how ? `, ${how}` : ""}; the engine accepted it (${evidence}), so this proves only `
     + "that the view matched the TTY and the use was accepted, not the effect.";
-  return { effect: row.seen, proves, detail: `${bolts} TTY bolt cells, ${after.effects} effects` };
+  return { effect: row.seen, proves, trail: row.trail, detail: `${bolts} TTY bolt cells, ${after.effects} effects` };
 }
 
 /** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
@@ -495,11 +508,12 @@ async function listKinds(base) {
 }
 
 /** A hand row, else a generated one: a template's setup and expectation when its
- * effect has one (the effect sentence still comes from the engine), else none. */
+ * effect has one (the effect sentence still comes from the engine), else none.
+ * via says which: "hand", the template key, or "acceptance". */
 function rowFor(kind) {
   const hand = [...ROWS, ...SWEEP_ROWS].find((r) => r.kind === kind);
-  if (hand) return hand;
-  const { key = null, effect: _, ...fields } = templateOf(kind) ?? {};
+  if (hand) return { ...hand, via: "hand" };
+  const { key = "acceptance", effect: _, ...fields } = templateOf(kind) ?? {};
   return { expect: {}, ...fields, kind, via: key };
 }
 
@@ -517,10 +531,13 @@ async function attempt(row, base) {
   } catch (e) {
     await live?.engine.close().catch(() => {});
     return { error: String(e.message).replace(/^FAIL: /, ""), effect: row.seen ?? row.effect,
-      proves: filled(row) ?? "(none: the row failed before the engine accepted the use)" };
+      proves: filled(row) ?? "(none: the row failed before the engine accepted the use)", trail: row.trail };
   }
 }
 const sentences = (r) => `  effect: ${r.effect ?? "(not reached)"}\n  proves: ${r.proves ?? "(not reached)"}`;
+const trailed = (r) => (r.trail ? `the beam trail at ${r.trail} cells` : null);
+const verdict = (r) => (r.error !== null ? `FAIL ${r.error}${trailed(r) ? `; also ${trailed(r)}` : ""}`
+  : trailed(r) ? `BEAM TRAIL: ${trailed(r)}; every other check held` : "ok");
 
 if (args.includes("--child")) {
   const [dir, n] = args.slice(args.indexOf("--child") + 1);
@@ -531,14 +548,19 @@ if (args.includes("--child")) {
   process.exit(0);
 }
 
-/** Every table key names something the menus list, and every menu tval has a use or a reason. */
-function checkCoverage(kinds) {
+/** The gamedata scrape found effects, every template is used, every table key
+ * names something the menus list, and every menu tval has a checked use or a reason. */
+function checkCoverage(kinds, todo) {
+  if (!PHANTOM.size || !OBJECTS.some((o) => o.tval && o.effect)) fail("the gamedata scrape came back empty");
   for (const [key, tp] of Object.entries(TEMPLATES)) if (!tp.effect || !tp.proves) fail(`template ${key} needs an effect and a proves sentence`);
+  const used = new Set(todo.map((k) => rowFor(k).via));
+  if (!Object.keys(TEMPLATES).some((key) => used.has(key))) fail("no menu kind is proven by an effect template");
+  for (const key of Object.keys(TEMPLATES)) if (!used.has(key)) fail(`template ${key}: no menu kind uses it`);
+  for (const [tval, key] of Object.entries(USE)) if (!USED[key]) fail(`${tval}: use key "${key}" has no acceptance check`);
   const tvals = new Set(kinds.map((k) => k.split("/")[0]));
   for (const tval of tvals) if (!USE[tval] && !NOT_EXERCISED[tval]) fail(`menu tval ${tval} has no use key and no reason`);
-  const rows = [...ROWS, ...SWEEP_ROWS];
-  const keys = [...Object.keys(USE), ...ON_FLOOR, ...Object.keys(NOT_EXERCISED), ...Object.keys(DIVERGES),
-    ...rows.flatMap((r) => [r.kind, r.prep, r.carry].filter(Boolean))];
+  const keys = [...Object.keys(USE), ...ON_FLOOR, ...Object.keys(NOT_EXERCISED),
+    ...[...ROWS, ...SWEEP_ROWS].flatMap((r) => [r.kind, r.prep, r.carry].filter(Boolean))];
   for (const k of keys) if (!(k.includes("/") ? kinds.includes(k) : tvals.has(k))) fail(`${k} names nothing the menus list`);
 }
 
@@ -548,13 +570,13 @@ const ROW_DEADLINE_MS = 20_000;
 if (args.includes("--sweep")) {
   const base = await buildBase();
   const kinds = await listKinds(base);
-  checkCoverage(kinds);
   const why = (k) => NOT_EXERCISED[k] ?? NOT_EXERCISED[k.split("/")[0]];
-  const skipped = kinds.filter(why);
-  const todo = kinds.filter((k) => !skipped.includes(k));
+  const todo = kinds.filter((k) => !why(k));
+  checkCoverage(kinds, todo);
   // ~7.5 MB stays behind per engine instance: 50 rows per child, two at a time.
   const dir = mkdtempSync(join(tmpdir(), "vh-sweep-"));
-  const outcome = new Map(), said = new Map();
+  const result = new Map(), broken = [];
+  const report = (r) => { result.set(r.kind, r); console.log(`${r.kind}: ${verdict(r)}\n${sentences(r)}`); };
   const slices = [];
   for (let i = 0; i < todo.length; i += 50) slices.push(todo.slice(i, i + 50));
   try {
@@ -563,8 +585,7 @@ if (args.includes("--sweep")) {
     const runSlice = (n) => new Promise((resolve) => {
       const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--child", dir, String(n)],
         { stdio: ["ignore", "pipe", "inherit"] });
-      const pending = () => slices[n].find((k) => !outcome.has(k));
-      let hung = false, timer;
+      let hung = false, done = false, timer;
       const arm = () => {
         clearTimeout(timer);
         timer = setTimeout(() => { hung = true; child.kill("SIGKILL"); }, ROW_DEADLINE_MS);
@@ -572,17 +593,19 @@ if (args.includes("--sweep")) {
       arm();
       createInterface({ input: child.stdout }).on("line", (line) => {
         if (!line.startsWith("ROW ")) return;
-        const r = JSON.parse(line.slice(4));
-        outcome.set(r.kind, r.error);
-        said.set(r.kind, r);
+        report(JSON.parse(line.slice(4)));
         arm();
       });
       // A child that died or hung names the row it was on; the rest of its slice is "not reached".
+      // error may be followed by close: the first one ends the slice.
       const end = (why) => {
+        if (done) return;
+        done = true;
         clearTimeout(timer);
-        const lost = pending();
-        if (lost) outcome.set(lost, `${why ?? "the child exited early"} in this row`);
-        else if (why) fail(`the child for slice ${n}: ${why}`);
+        const lost = slices[n].filter((k) => !result.has(k));
+        lost.forEach((kind, i) => report({ kind, error: i ? "not reached: its child process died first"
+          : `${why ?? "the child exited early"} in this row` }));
+        if (!lost.length && why) broken.push(`the child for slice ${n}: ${why}`);
         resolve();
       };
       child.on("error", (err) => end(`could not run: ${err.message}`));
@@ -594,42 +617,34 @@ if (args.includes("--sweep")) {
   } finally {
     rmSync(dir, { recursive: true });
   }
+  if (broken.length) fail(broken.join("; "));
 
-  const bad = [];
-  for (const kind of todo) {
-    const error = outcome.has(kind) ? outcome.get(kind) : "not reached: its child process died first";
-    const d = DIVERGES[kind];
-    const verdict = error === null ? (d ? "FAIL (allow-listed but passed)" : "ok")
-      : d?.error.test(error) ? `DIVERGES ${d.why}: ${error}` : `FAIL ${error}`;
-    console.log(`${kind}: ${verdict}\n${sentences(said.get(kind) ?? {})}`);
-    if (verdict.startsWith("FAIL")) bad.push(kind);
-  }
-  skipped.forEach((k) => console.log(`${k}: not exercised, ${why(k)}`));
-  const ran = todo.filter((k) => outcome.has(k)).length;
-  console.log(`${ran} rows run + ${skipped.length} not exercised = ${ran + skipped.length}; the menus list ${kinds.length}`);
-  // How each run row is proven, and the effects still without a template.
-  const how = todo.map((k) => ({ k, row: rowFor(k) }));
-  const byTemplate = how.filter(({ row }) => row.via);
-  const open = how.filter(({ row }) => row.via === null);
-  console.log(`${how.length - byTemplate.length - open.length} by a hand row, ${byTemplate.length} by an effect template, ${open.length} parity and acceptance only`);
-  for (const [key, n] of Object.entries(Object.groupBy(byTemplate, ({ row }) => row.via)).map(([k, v]) => [k, v.length]))
-    console.log(`  template ${key} (${n}): ${TEMPLATES[key].effect}`);
+  for (const k of kinds.filter(why)) console.log(`${k}: not exercised, ${why(k)}`);
+  console.log(`${todo.length} rows + ${kinds.length - todo.length} not exercised = the ${kinds.length} kinds the menus list`);
+  // How each row is proven, and the effects still without a template.
+  const via = Object.groupBy(todo, (k) => rowFor(k).via);
+  const templated = Object.entries(via).filter(([key]) => TEMPLATES[key]);
+  console.log(`${via.hand?.length ?? 0} by a hand row, ${templated.reduce((n, [, v]) => n + v.length, 0)} by an effect template, `
+    + `${via.acceptance?.length ?? 0} parity and acceptance only`);
+  for (const [key, v] of templated) console.log(`  template ${key} (${v.length}): ${TEMPLATES[key].effect}`);
   const bucket = (k) => ({ w: "(worn)", v: "(thrown)", o: "(opened)" })[USE[k.split("/")[0]]] ?? effectOf(k)?.split(":")[0] ?? "(no effect line)";
-  const untemplated = Object.groupBy(open, ({ k }) => bucket(k));
+  const untemplated = Object.groupBy(via.acceptance ?? [], bucket);
   console.log("  untemplated: " + Object.entries(untemplated).sort((a, b) => b[1].length - a[1].length).map(([e, v]) => `${e} ${v.length}`).join(", "));
-  if (ran + skipped.length !== kinds.length) fail("rows run and kinds not exercised do not add up to the menus");
-  if (bad.length) fail(`${bad.length} sweep rows failed`);
-  console.log(`OK: sweep of ${kinds.length} kinds; ${Object.keys(DIVERGES).length} allow-listed divergences`);
+  const trails = todo.filter((k) => result.get(k).trail).length;
+  console.log(`${trails} rows show the beam trail: the TTY redraws a cell a beam's head crossed as "*" (ui-display.c display_bolt); the tap sends only the head (main-wasm.c on_bolt)`);
+  const bad = todo.filter((k) => result.get(k).error !== null).length;
+  if (bad) fail(`${bad} sweep rows failed`);
+  console.log(`OK: sweep of ${kinds.length} kinds; ${trails} rows show the beam-trail divergence`);
   process.exit(0);
 }
 
 const base = await buildBase();
 if (only && !(await listKinds(base)).includes(only)) fail(`no kind named "${only}" in the create menus`);
-const rows = only ? [rowFor(only)] : ROWS;
+const rows = (only ? [only] : ROWS.map((r) => r.kind)).map(rowFor);
 for (const row of rows) {
   try {
     const r = await scenario(row, base);
-    console.log(`OK: ${row.kind}: ${Object.keys(row.expect).join(", ") || "acceptance"}; ${r.detail}\n${sentences(r)}`);
+    console.log(`OK: ${row.kind}: ${Object.keys(row.expect).join(", ") || "acceptance"}; ${r.detail}${trailed(r) ? `; ${trailed(r)}` : ""}\n${sentences(r)}`);
   } catch (e) {
     throw new Error(`FAIL: ${row.kind}: ${String(e.message).replace(/^FAIL: /, "")}`, { cause: e });
   }
