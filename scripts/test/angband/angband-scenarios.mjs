@@ -16,27 +16,28 @@ export const BASE = [
 export const USE = {
   Scrolls: "r", Potions: "q", Food: "E", Mushrooms: "E", Wands: "a", Rods: "z", Staffs: "u",
   Shots: "v", Arrows: "v", Bolts: "v", Flasks: "v", Chests: "o",
+  ...Object.fromEntries(["Rings", "Amulets", "Lights", "Diggers", "Bows", "Hafted weapons", "Polearms",
+    "Bladed weapons", "Boots", "Gloves", "Helms", "Crowns", "Shields", "Cloaks", "Soft Armors",
+    "Hard Armors", "Dragon Armors"].map((t) => [t, "w"])),
 };
-for (const t of ["Rings", "Amulets", "Lights", "Diggers", "Bows", "Hafted weapons", "Polearms",
-  "Bladed weapons", "Boots", "Gloves", "Helms", "Crowns", "Shields", "Cloaks", "Soft Armors",
-  "Hard Armors", "Dragon Armors"]) USE[t] = "w";
 
 // Used where they lie: a chest is opened, not carried.
 export const ON_FLOOR = ["Chests"];
 
 // Tvals or kinds the sweep names but does not run, with the reason.
+const BOOK = "a Warrior cannot cast from a book";
+const CURSE = "it offers only known curses of power 1-99, and on DL1 Curse Armour rolls power 10 x m_bonus(9, 1), nearly always 0";
 export const NOT_EXERCISED = {
-  ...Object.fromEntries(["Magic Books", "Prayer Books", "Nature Books", "Shadow Books"]
-    .map((t) => [t, "a Warrior cannot cast from a book"])),
+  "Magic Books": BOOK, "Prayer Books": BOOK, "Nature Books": BOOK, "Shadow Books": BOOK,
   "Mushrooms/Turbulence": "4.2.6 gives it no effect, so eating it aborts the engine (assert in cmd-obj.c use_aux)",
-  ...Object.fromEntries(["Scrolls/Remove Curse", "Scrolls/*Remove Curse*", "Staffs/Remove Curse"].map((k) => [k,
-    "it offers only known curses of power 1-99, and on DL1 Curse Armour rolls power 10 x m_bonus(9, 1), nearly always 0"])),
+  "Scrolls/Remove Curse": CURSE, "Scrolls/*Remove Curse*": CURSE, "Staffs/Remove Curse": CURSE,
 };
 
 // kind: create-menu "tval/kind" labels. effect: what the item does (object.txt);
 // proves: the setup and before/after that shows it, which the other fields build.
 // with: monster summoned asleep beside the hero; away: steps back from it, up
 // to that many (a wall may stop it), before saving. prep: used during setup.
+// carry: created and picked up first, then chosen at the use's second prompt. sweep: the sweep runs it, npm test does not.
 export const ROWS = [
   { kind: "Scrolls/Detect Invisible", with: "clear icky thing",
     effect: "Detects invisible monsters in the area around the reader (DETECT_INVISIBLE_MONSTERS).",
@@ -70,20 +71,15 @@ export const ROWS = [
     effect: "Hastes the drinker for 20+2d10 turns (TIMED_INC:FAST).",
     proves: "Only the engine's message shows it: the haste-onset message must appear, and the item's name does not contain it; the map is parity-checked only.",
     expect: { message: /moving faster/ } },
-];
-
-// Sweep-only overrides: carry is created and picked up first, then chosen at the use's second prompt.
-export const SWEEP_ROWS = [
-  { kind: "Scrolls/Recharging", carry: "Wands/Stinking Cloud", expect: {},
+  { kind: "Scrolls/Recharging", sweep: true, carry: "Wands/Stinking Cloud", expect: {},
     effect: "Adds charges to a wand or staff, at a risk of destroying it (RECHARGE, dice 6).",
     proves: "A Wand of Stinking Cloud is carried and chosen at the second prompt; only parity and the engine consuming the scroll are checked, not the charges." },
-  { kind: "Scrolls/Identify Rune", carry: "Rings/Resist Poison", expect: {},
+  { kind: "Scrolls/Identify Rune", sweep: true, carry: "Rings/Resist Poison", expect: {},
     effect: "Reveals one unknown rune on an item (IDENTIFY).",
     proves: "A Ring of Resist Poison with an unknown rune is carried and chosen at the second prompt; only parity and the engine consuming the scroll are checked, not the rune." },
 ];
 
-// Proof templates by object.txt effect ("TYPE:PARAM" first, then "TYPE"), for a
-// generated row whose item is used, not worn. The row takes the fields.
+// Proof templates by object.txt effect ("TYPE:PARAM", then "TYPE") for used, not worn, kinds; the row takes the fields.
 const HIT = { with: "red jelly", away: 3, expect: { effects: 1, hurt: "red jelly" },
   effect: "Strikes a monster with a projection.",
   proves: "A red jelly (117 hp, never moves, no resistances) sleeps {distance} cells away in line: aimed at it, the item must put effect cells in the stream, each matching the TTY, and Look must stop calling it undamaged (a jelly is not living), or it is gone." };
