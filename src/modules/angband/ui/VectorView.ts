@@ -55,7 +55,7 @@ export class VectorView implements AngbandHandler {
 
     this.$sidebar = document.createElement("pre");
     this.$sidebar.id = "angband-sidebar";
-    // rewritten whole on every change: page translation would redo them each time
+    // Kept out of page translation: redrawn on every screen change, so they would be re-translated each time.
     this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
 
