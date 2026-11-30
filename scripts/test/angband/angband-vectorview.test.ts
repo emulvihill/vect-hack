@@ -176,7 +176,7 @@ describe("Angband VectorView", () => {
     expect(sidebar.innerHTML).toContain("Race Elf");
     expect(sidebar.hidden).toBe(true);
     expect(els.get("overlay")!.hidden).toBe(false);
-    expect(els.get("overlay")!.innerHTML.split("\n")).toHaveLength(24);
+    expect(els.get("overlay")!.innerHTML.match(/<div>/g)).toHaveLength(24);
     view.handle({ name: "overlay", active: false });
     await flush();
     expect(els.get("overlay")!.hidden).toBe(true);

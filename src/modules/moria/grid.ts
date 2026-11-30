@@ -40,7 +40,7 @@ export function gridToHtml(grid: MoriaGrid): string {
         ? `<span class="cursor" style="text-decoration:underline">${ch}</span>`
         : ch;
     }
-    rows.push(row);
+    rows.push(`<div>${row}</div>`);
   }
-  return rows.join("\n");
+  return rows.join("");
 }

@@ -60,7 +60,7 @@ describe("gridToHtml", () => {
     g.text(0, 0, 0xff0000, "<b>");
     g.curs(40, 12); // off row 0: the cursor gets its own span (below) and
                     // would otherwise split the run it starts on top of
-    const row0 = gridToHtml(g).split("\n")[0]!;
+    const row0 = gridToHtml(g).split("</div>")[0]!;
     expect(row0).toContain("&lt;b&gt;");
     expect(row0).toContain("color:#ff0000");
   });
@@ -69,7 +69,7 @@ describe("gridToHtml", () => {
     const g = new AngbandGrid();
     g.text(0, 2, 0xffffff, "@");
     g.curs(0, 2);
-    expect(gridToHtml(g).split("\n")[2]).toContain('class="cursor"');
+    expect(gridToHtml(g).split("</div>")[2]).toContain('class="cursor"');
   });
 
   it("renders a clipped region with the same escaping, color runs, and cursor semantics", () => {
@@ -83,7 +83,7 @@ describe("gridToHtml", () => {
     expect(html).toContain('class="cursor"');
     expect(html).toContain("color:#ff0000");
     expect(html).toContain("color:#00ff00");
-    expect(html).not.toContain("\n");
+    expect(html.match(/<div>/g)).toHaveLength(1);
   });
 
   it("delegates the full grid to region rendering", () => {

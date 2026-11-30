@@ -55,7 +55,8 @@ const escapeHtml = (s: string) =>
 
 const css = (rgb: number) => `#${rgb.toString(16).padStart(6, "0")}`;
 
-/** Color-run HTML for a rectangular <pre>; requested bounds are clipped to
+/** Color-run HTML for a rectangular <pre>, one block per row so page
+ * translation keeps the rows; requested bounds are clipped to
  * the 80x24 term and preserve the full-grid cursor and escaping semantics. */
 export function gridRegionToHtml(
   grid: AngbandGrid, x0: number, y0: number, width: number, height: number,
@@ -84,9 +85,9 @@ export function gridRegionToHtml(
       run += c.ch;
     }
     emit();
-    rows.push(html);
+    rows.push(`<div>${html}</div>`);
   }
-  return rows.join("\n");
+  return rows.join("");
 }
 
 /** Color-run HTML for the complete 80x24 term. */

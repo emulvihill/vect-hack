@@ -26,7 +26,7 @@ describe("MoriaGrid", () => {
     bytes.set(new TextEncoder().encode("<&>"));
     const grid = new MoriaGrid();
     grid.frame(bytes, 1, 0);
-    const row = gridToHtml(grid).split("\n")[0]!;
+    const row = gridToHtml(grid).split("</div>")[0]!;
     expect(row).toContain("&lt;");
     expect(row).toContain("&amp;");
     expect(row).toContain("&gt;");

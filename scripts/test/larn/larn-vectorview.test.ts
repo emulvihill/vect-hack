@@ -179,7 +179,7 @@ describe("Larn VectorView", () => {
     view.handle({ name: "flush" });
     await flush();
     expect(els.get("overlay")!.hidden).toBe(false);
-    expect(els.get("overlay")!.innerHTML.split("\n")).toHaveLength(24);
+    expect(els.get("overlay")!.innerHTML.match(/<div>/g)).toHaveLength(24);
     expect(els.get("overlay")!.innerHTML).toContain("Welcome to the game");
     // The 3D surface (canvas) and sidebar are hidden while the overlay is up.
     expect(canvas.style.visibility).toBe("hidden");
