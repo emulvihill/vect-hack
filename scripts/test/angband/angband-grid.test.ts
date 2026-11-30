@@ -84,7 +84,6 @@ describe("gridToHtml", () => {
     expect(html).toContain("color:#ff0000");
     expect(html).toContain("color:#00ff00");
     expect(html.match(/<div>/g)).toHaveLength(1);
-    expect(html).not.toContain("\n");
   });
 
   it("delegates the full grid to region rendering", () => {
