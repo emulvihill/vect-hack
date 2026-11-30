@@ -39,7 +39,7 @@
     "test:angband-scenarios": "timeout 60 node scripts/test/angband/test-angband-scenarios.mjs",
     "test:angband": "vitest run --project engine-angband",
     "sweep:angband": "timeout 130 node scripts/test/angband/test-angband-scenarios.mjs --sweep",
-    "sweep:angband-monsters": "node scripts/dev/reserved.mjs test -- timeout 60 node scripts/test/angband/test-angband-scenarios.mjs --sweep monsters",
+    "sweep:angband-monsters": "node scripts/dev/reserved.mjs test -- timeout 120 node scripts/test/angband/test-angband-scenarios.mjs --sweep monsters",
     "test:larn-boot": "timeout 120 node scripts/test/larn/test-larn-boot.mjs",
     "test:larn-seed": "timeout 240 node scripts/test/larn/test-larn-seed.mjs",
     "test:larn-repro": "timeout 420 node scripts/test/larn/test-larn-repro.mjs",

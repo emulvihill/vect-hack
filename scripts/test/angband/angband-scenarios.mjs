@@ -43,10 +43,10 @@ export const NOT_EXERCISED = {
     .map((n) => [`Monsters/${n}`, "FORCE_DEPTH refuses it above its depth, and the base is DL1 (mon-make.c)"])),
 };
 
-// Why a race beside the hero is not named by Look (the driver's predicate picks the key). Not unlight: the torch makes
-// adjacent grids close, so seen at any light level (cave-view.c become_viewable).
+// Why a race beside the hero is not named by Look (the driver's predicate picks the key). Not unlight: the torch (light 2)
+// makes adjacent grids close, seen at any light level (cave-view.c become_viewable); without it they are not drawn.
 export const HIDDEN = {
-  UNAWARE: "it is camouflaged (UNAWARE, from monster_base.txt): the map draws it as what it mimics and Look names a monster only once it is obvious",
+  UNAWARE: "it is camouflaged (UNAWARE, from monster_base.txt): the map draws what lies under it, the object it mimics or bare floor, and Look names a monster only once it is obvious",
 };
 
 // kind: create-menu "tval/kind" labels. effect: what the item does (object.txt);

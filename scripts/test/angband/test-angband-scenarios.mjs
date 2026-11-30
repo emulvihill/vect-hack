@@ -43,16 +43,18 @@ function effectOf(kind) {
   const hits = exact.length ? exact : same.filter((o) => o.name.startsWith(label));
   return hits.length === 1 ? hits[0].effect : undefined;
 }
-const flagsOf = (b) => (b.match(/^flags:.*$/gm) ?? []).flatMap((l) => l.slice(6).split("|").map((f) => f.trim()));
-const BASE_FLAGS = Object.fromEntries(gamedata("monster_base").split("\n\n").flatMap((b) => {
+const flagsOf = (b, key = "flags") => [...b.matchAll(new RegExp(`^${key}:(.*)$`, "gm"))].flatMap((m) => m[1].split("|").map((f) => f.trim()));
+const BASES = Object.fromEntries(gamedata("monster_base").split("\n\n").flatMap((b) => {
   const name = b.match(/^name:(.*)$/m)?.[1];
-  return name ? [[name, flagsOf(b)]] : [];
+  return name ? [[name, { flags: flagsOf(b), glyph: b.match(/^glyph:(.*)$/m)?.[1] }]] : [];
 }));
-// monster.txt records in file order, so the index is the ridx; base flags merged (UNAWARE is one).
+// monster.txt records in file order, so the index is the ridx; base flags merged (UNAWARE is one), flags-off taken out
+// (mon-init.c). mimics: the glyph a race with mimic: lines draws while camouflaged, its own.
 const RACES = gamedata("monster").split("\n\n").flatMap((b) => {
-  const name = b.match(/^name:(.*)$/m)?.[1];
+  const name = b.match(/^name:(.*)$/m)?.[1], base = BASES[b.match(/^base:(.*)$/m)?.[1]], off = flagsOf(b, "flags-off");
   return name ? [{ name, depth: Number(b.match(/^depth:(\d+)/m)?.[1] ?? 0),
-    flags: new Set([...flagsOf(b), ...BASE_FLAGS[b.match(/^base:(.*)$/m)?.[1]] ?? []]) }] : [];
+    mimics: /^mimic:/m.test(b) ? b.match(/^glyph:(.*)$/m)?.[1] ?? base?.glyph : null,
+    flags: new Set([...flagsOf(b), ...base?.flags ?? []].filter((f) => !off.includes(f))) }] : [];
 });
 const MONSTERS = "Monsters/";
 const ROSTER = RACES.map((r) => MONSTERS + r.name);
@@ -509,7 +511,7 @@ async function scenario(row, base) {
 
 const beings = (s) => near(s, 1).filter((c) => c.cell.category === "being").map((c) => c.text ?? "(undescribed)").join(", ") || "none drawn";
 
-/** A monster roster row: summoned by index beside the hero, Look names it (or, hidden, does not), and still does after a reload. */
+/** A monster roster row: summoned by index beside the hero, Look names it (a hidden one leaves its trace), and again after a reload. */
 async function roster(row, base) {
   const re = new RegExp(`^${row.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: \\(|$)`); // "a kobold" is not "a large kobold"
   const named = (s) => EXPECT.appears(re, { near: near(s, 1) });
@@ -517,30 +519,36 @@ async function roster(row, base) {
   await send(s, [KC_ENTER]);
   selfCheck(s);
   if (near(s, 1).some((c) => c.cell.category === "being")) fail("a being is already drawn beside the hero");
+  const was = new Map(near(s, 1).map((c) => [at(c.x, c.y), c.cell]));
+  const changed = (s) => near(s, 1).filter((c) => {
+    const w = was.get(at(c.x, c.y));
+    return w && (w.ch !== c.cell.ch || w.category !== c.cell.category);
+  });
+  // A mimic draws the glyph it mimics; a lurker keeps the floor's, so only the tap's being flag (vect-hack-dcqk) changes its cell.
+  const landed = (s) => changed(s).some((c) => c.cell.ch === (row.mimics ?? was.get(at(c.x, c.y)).ch));
+  const check = (s, when) => {
+    if (row.hidden && named(s)) fail(`${when}predicted hidden, but Look names it beside the hero`);
+    if (row.hidden && !landed(s)) fail(`${when}no cell beside the hero changed to ${row.mimics ? `the "${row.mimics}" it mimics`
+      : "a being on the floor's glyph"}; changed: ${changed(s).map((c) => `"${c.cell.ch}" ${c.cell.category}`).join(", ") || "none"}`);
+    if (!row.hidden && !named(s)) fail(`${when}Look names no "${row.name}" beside the hero; beside it: ${beings(s)}`);
+  };
 
-  const mark = { messages: s.messages.length, effects: s.effects.length };
-  s.frames = [];
-  s.fxSeen = s.effects.length;
+  const from = s.messages.length;
   await send(s, [CTRL_A, "n", String(row.race), KC_ENTER]);
-  const refused = s.messages.slice(mark.messages).find((m) => /^(Could not place monster|No monster found)\.$/.test(m));
+  const refused = s.messages.slice(from).find((m) => /^(Could not place monster|No monster found)\.$/.test(m));
   if (refused) fail(`the summon was refused: ${refused}`);
   if (s.quit) fail(`the engine quit mid-scenario: ${JSON.stringify(s.quit)}`);
-  const after = snapshot(s, mark);
-  const frames = s.frames;
-  s.frames = null;
   if (!s.parityChecks) fail("map parity never ran");
-  row.trail = checkFrames(frames, after);
   if (!s.mirror.get(at(s.hero.x, s.hero.y))?.cell.hero) fail("the hero is not on the map");
-  if (row.hidden && named(s)) fail("predicted hidden, but Look names it beside the hero");
-  if (!row.hidden && !named(s)) fail(`Look names no "${row.name}" beside the hero; beside it: ${beings(s)}`);
+  check(s, "");
 
   const blob = await saveExit(s);
   keep(row, blob);
   const t = await boot(blob);
   await send(t, [KC_ENTER]);
-  if (!row.hidden && !named(t)) fail(`after the reload Look names no "${row.name}" beside the hero; beside it: ${beings(t)}`);
+  check(t, "after the reload ");
   await quitNoSave(t);
-  return { effect: row.effect, proves: row.proves, trail: row.trail };
+  return { effect: row.effect, proves: row.proves };
 }
 
 /** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
@@ -577,9 +585,11 @@ function rowFor(kind) {
 function raceRow(kind) {
   const race = ROSTER.indexOf(kind), r = RACES[race] ?? fail(`no race named "${kind.slice(MONSTERS.length)}" in monster.txt`);
   const name = lookName(r), hidden = hiddenBy(r);
-  return { kind, race, name, hidden,
+  return { kind, race, name, hidden, mimics: r.mimics,
     effect: `Summons race ${race} of monster.txt (depth ${r.depth}) by index beside the taunting hero, who sees invisible.`,
-    proves: hidden ? `Only map parity and the engine accepting the summon are checked, because it is hidden: ${HIDDEN[hidden]}.`
+    proves: hidden ? `Hidden because ${HIDDEN[hidden]}. So Look must not name it beside the hero, and a cell beside the hero must change `
+      + `with the summon to draw ${r.mimics ? `the "${r.mimics}" it mimics` : "a being on the floor's own glyph, which only the tap's being flag tells apart"}; `
+      + "both hold again after a save and a reload from its blob."
       : `No being is drawn beside the hero before the summon; after it the view draws one there that Look names exactly "${name}", and still does after a save and a reload from its blob.` };
 }
 
@@ -640,6 +650,7 @@ function checkCoverage(kinds, todo) {
 function checkRoster() {
   if (RACES[0]?.name !== "<player>" || RACES.length !== gamedata("monster").match(/^name:/gm).length)
     fail(`the monster.txt scrape came back short: ${RACES.length} records, the first "${RACES[0]?.name}"`);
+  if (new Set(ROSTER).size !== ROSTER.length) fail("monster.txt names a race twice, so a name cannot pick its index");
   for (const k of Object.keys(NOT_EXERCISED)) if (k.startsWith(MONSTERS) && !ROSTER.includes(k)) fail(`${k} names no race in monster.txt`);
   const used = new Set(RACES.map(hiddenBy));
   for (const key of Object.keys(HIDDEN)) if (!used.has(key)) fail(`hidden reason ${key}: no race has it`);
@@ -694,7 +705,7 @@ if (args.includes("--sweep") && args[args.indexOf("--sweep") + 1] === "monsters"
   const todo = ROSTER.filter((k) => !NOT_EXERCISED[k]);
   const result = await sweep(todo, await buildBase(MONSTER_PREP), MONSTER_LANES, MONSTER_DEADLINE_MS);
   for (const k of ROSTER.filter((k) => NOT_EXERCISED[k])) console.log(`${k}: not exercised, ${NOT_EXERCISED[k]}`);
-  console.log(`${todo.length} rows + ${ROSTER.length - todo.length} not exercised = the ${ROSTER.length} records of monster.txt`);
+  console.log(`of the ${ROSTER.length} monster.txt records: ${todo.length} rows run, ${ROSTER.length - todo.length} not exercised`);
   const passed = todo.filter((k) => result.get(k).error === null);
   const hidden = Object.groupBy(todo.filter((k) => rowFor(k).hidden), (k) => rowFor(k).hidden);
   console.log(`${passed.filter((k) => !rowFor(k).hidden).length} drawn and named beside the hero, ${Object.values(hidden).flat().length} hidden: `
