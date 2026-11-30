@@ -33,7 +33,7 @@ export class TtyView implements AngbandHandler {
     stage.classList.add("text-mode");
     this.$map = document.createElement("pre");
     this.$map.id = "map";
-    this.$map.translate = false; // positional grid
+    this.$map.translate = false;
     stage.appendChild(this.$map);
     document.addEventListener("keydown", this.keydown);
   }
