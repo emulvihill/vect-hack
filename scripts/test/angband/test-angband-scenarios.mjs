@@ -1,8 +1,8 @@
 // Angband item scenarios (rows in angband-scenarios.mjs), each replayed from its persisted save: at every command wait the
 // view must match the TTY, every TTY bolt must arrive as an effect (a beam trail is named), and the use must take effect as
 // the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4; --sweep runs every menu kind.
-// --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it, and still
-// does after a reload from its blob.
+// --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
+// camouflaged one must change a cell instead), and still does after a reload from its blob.
 import "fake-indexeddb/auto";
 import { fork } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -49,7 +49,7 @@ const BASES = Object.fromEntries(gamedata("monster_base").split("\n\n").flatMap(
   return name ? [[name, { flags: flagsOf(b), glyph: b.match(/^glyph:(.*)$/m)?.[1] }]] : [];
 }));
 // monster.txt records in file order, so the index is the ridx; base flags merged (UNAWARE is one), flags-off taken out
-// (mon-init.c). mimics: the glyph a race with mimic: lines draws while camouflaged, its own.
+// (mon-init.c). mimics: the glyph of the object a race with mimic: lines hides under, the same as its own in the data.
 const RACES = gamedata("monster").split("\n\n").flatMap((b) => {
   const name = b.match(/^name:(.*)$/m)?.[1], base = BASES[b.match(/^base:(.*)$/m)?.[1]], off = flagsOf(b, "flags-off");
   return name ? [{ name, depth: Number(b.match(/^depth:(\d+)/m)?.[1] ?? 0),
@@ -585,11 +585,12 @@ function rowFor(kind) {
 function raceRow(kind) {
   const race = ROSTER.indexOf(kind), r = RACES[race] ?? fail(`no race named "${kind.slice(MONSTERS.length)}" in monster.txt`);
   const name = lookName(r), hidden = hiddenBy(r);
+  const alike = RACES.filter((o) => o !== r && hiddenBy(o) && o.mimics === r.mimics).length; // the row cannot tell these from it
   return { kind, race, name, hidden, mimics: r.mimics,
     effect: `Summons race ${race} of monster.txt (depth ${r.depth}) by index beside the taunting hero, who sees invisible.`,
     proves: hidden ? `Hidden because ${HIDDEN[hidden]}. So Look must not name it beside the hero, and a cell beside the hero must change `
-      + `with the summon to draw ${r.mimics ? `the "${r.mimics}" it mimics` : "a being on the floor's own glyph, which only the tap's being flag tells apart"}; `
-      + "both hold again after a save and a reload from its blob."
+      + `with the summon to draw ${r.mimics ? `the "${r.mimics}" it mimics` : "a being on the floor's own glyph, which only the tap's being flag tells apart"}`
+      + `${alike ? `, as ${alike} other camouflaged race${alike > 1 ? "s" : ""} would` : ""}; both hold again after a save and a reload from its blob.`
       : `No being is drawn beside the hero before the summon; after it the view draws one there that Look names exactly "${name}", and still does after a save and a reload from its blob.` };
 }
 
