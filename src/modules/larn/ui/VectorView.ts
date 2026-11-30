@@ -65,6 +65,7 @@ export class VectorView implements LarnHandler {
   private readonly $prompt = document.getElementById("prompt")!;
   private readonly $status = document.getElementById("status")!;
   private readonly $overlay = document.getElementById("overlay")!;
+  private promptHtml = "";
   private readonly $sidebar: HTMLElement;
   private needsRecentre = true;
   private overlayActive = false;
@@ -80,6 +81,8 @@ export class VectorView implements LarnHandler {
 
     this.$sidebar = document.createElement("pre");
     this.$sidebar.id = "larn-sidebar";
+    // rewritten whole on every change: page translation would redo them each time
+    this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
 
     document.addEventListener("keydown", this.keydown);
@@ -211,7 +214,9 @@ export class VectorView implements LarnHandler {
       clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
       // The scrolling prompt/message area (rows 19-23).
-      this.$prompt.innerHTML = gridRegionToHtml(this.tty, 0, ROW_MESSAGE, 80, ROW_MESSAGE_HEIGHT);
+      const prompt = gridRegionToHtml(this.tty, 0, ROW_MESSAGE, 80, ROW_MESSAGE_HEIGHT);
+      // an unchanged prompt keeps the page's translation
+      if (prompt !== this.promptHtml) this.$prompt.innerHTML = this.promptHtml = prompt;
       this.$prompt.hidden = false;
       // The botside panel (col 69, rows 0-16).
       this.$sidebar.innerHTML = gridRegionToHtml(this.tty, COL_SIDEBAR, 0, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
