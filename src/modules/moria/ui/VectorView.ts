@@ -350,9 +350,9 @@ function gridRegionToHtml(
         ? `<span class="cursor" style="text-decoration:underline">${ch}</span>`
         : ch;
     }
-    rows.push(`<div>${row}</div>`);
+    rows.push(row);
   }
-  return rows.join("");
+  return rows.join("\n");
 }
 
 function escapeHtml(text: string): string {
