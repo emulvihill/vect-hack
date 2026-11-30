@@ -12,6 +12,13 @@ export const BASE = [
   CTRL_A, "A", CTRL_A, "l", CTRL_A, "z20", ENTER,
 ];
 
+// The monster roster's base adds, after BASE: keys, a 10000-turn taunt (TIMED_INC:TAUNT), so monsters skip the flee logic
+// (mon-move.c); wear, the ring, so an INVISIBLE race is drawn.
+export const MONSTER_PREP = {
+  keys: [CTRL_A, "E", "TIMED_INC", ENTER, "10000", ENTER, "TAUNT", ENTER, ENTER, ENTER, ENTER, ENTER],
+  wear: "Rings/See Invisible",
+};
+
 // Per-tval use key (ui-game.c); the responder answers the item and direction prompts.
 export const USE = {
   Scrolls: "r", Potions: "q", Food: "E", Mushrooms: "E", Wands: "a", Rods: "z", Staffs: "u",
@@ -24,13 +31,22 @@ export const USE = {
 // Used where they lie: a chest is opened, not carried.
 export const ON_FLOOR = ["Chests"];
 
-// Tvals or kinds the sweep names but does not run, with the reason.
+// Tvals, kinds or monster.txt races the sweeps name but do not run, with the reason.
 const BOOK = "a Warrior cannot cast from a book";
 const CURSE = "it offers only known curses of power 1-99, and on DL1 Curse Armour rolls power 10 x m_bonus(9, 1), nearly always 0";
 export const NOT_EXERCISED = {
   "Magic Books": BOOK, "Prayer Books": BOOK, "Nature Books": BOOK, "Shadow Books": BOOK,
   "Mushrooms/Turbulence": "4.2.6 gives it no effect, so eating it aborts the engine (assert in cmd-obj.c use_aux)",
   "Scrolls/Remove Curse": CURSE, "Scrolls/*Remove Curse*": CURSE, "Staffs/Remove Curse": CURSE,
+  "Monsters/<player>": "it is the player's picture, not a race, and the summon prompt refuses index 0",
+  ...Object.fromEntries(["Sauron, the Sorcerer", "Wolf-Sauron", "Serpent-Sauron", "Vampire-Sauron", "Morgoth, Lord of Darkness"]
+    .map((n) => [`Monsters/${n}`, "FORCE_DEPTH refuses it above its depth, and the base is DL1 (mon-make.c)"])),
+};
+
+// Why a race beside the hero is not named by Look (the driver's predicate picks the key). Not unlight: the torch makes
+// adjacent grids close, so seen at any light level (cave-view.c become_viewable).
+export const HIDDEN = {
+  UNAWARE: "it is camouflaged (UNAWARE, from monster_base.txt): the map draws it as what it mimics and Look names a monster only once it is obvious",
 };
 
 // kind: create-menu "tval/kind" labels. effect: what the item does (object.txt);

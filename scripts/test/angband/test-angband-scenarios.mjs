@@ -1,12 +1,14 @@
 // Angband item scenarios (rows in angband-scenarios.mjs), each replayed from its persisted save: at every command wait the
 // view must match the TTY, every TTY bolt must arrive as an effect (a beam trail is named), and the use must take effect as
 // the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4; --sweep runs every menu kind.
+// --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it, and still
+// does after a reload from its blob.
 import "fake-indexeddb/auto";
 import { fork } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CTRL_X, KC_ENTER, bootAngband, fail } from "./angband-play.mjs";
-import { BASE, NOT_EXERCISED, ON_FLOOR, ROWS, TEMPLATES, USE } from "./angband-scenarios.mjs";
+import { BASE, HIDDEN, MONSTER_PREP, NOT_EXERCISED, ON_FLOOR, ROWS, TEMPLATES, USE } from "./angband-scenarios.mjs";
 import { AngbandClassifier } from "../../../src/modules/angband/classifier.ts";
 import { GRID, GRID_FLAG, GRID_STRIDE } from "../../../src/modules/angband/mapRecords.ts";
 import { KC_ESCAPE } from "../../../src/modules/angband/protocol.ts";
@@ -41,6 +43,23 @@ function effectOf(kind) {
   const hits = exact.length ? exact : same.filter((o) => o.name.startsWith(label));
   return hits.length === 1 ? hits[0].effect : undefined;
 }
+const flagsOf = (b) => (b.match(/^flags:.*$/gm) ?? []).flatMap((l) => l.slice(6).split("|").map((f) => f.trim()));
+const BASE_FLAGS = Object.fromEntries(gamedata("monster_base").split("\n\n").flatMap((b) => {
+  const name = b.match(/^name:(.*)$/m)?.[1];
+  return name ? [[name, flagsOf(b)]] : [];
+}));
+// monster.txt records in file order, so the index is the ridx; base flags merged (UNAWARE is one).
+const RACES = gamedata("monster").split("\n\n").flatMap((b) => {
+  const name = b.match(/^name:(.*)$/m)?.[1];
+  return name ? [{ name, depth: Number(b.match(/^depth:(\d+)/m)?.[1] ?? 0),
+    flags: new Set([...flagsOf(b), ...BASE_FLAGS[b.match(/^base:(.*)$/m)?.[1]] ?? []]) }] : [];
+});
+const MONSTERS = "Monsters/";
+const ROSTER = RACES.map((r) => MONSTERS + r.name);
+/** The HIDDEN key that keeps Look from naming the race beside the hero, or null. */
+const hiddenBy = (r) => (r.flags.has("UNAWARE") ? "UNAWARE" : null);
+/** Look's name for the race (mon-desc.c monster_desc, MDESC_IND_VIS): a unique bare, others with "a" or "an". */
+const lookName = (r) => (r.flags.has("UNIQUE") ? r.name : `${/^[aeiou]/i.test(r.name) ? "an" : "a"} ${r.name}`);
 /** The proof template for a used (not worn) kind's effect, and its key. */
 function templateOf(kind) {
   const e = effectOf(kind)?.split(":");
@@ -399,7 +418,50 @@ async function setup(row, base) {
 const filled = (row) => (row.proves?.includes("{distance}") && row.distance === undefined ? undefined
   : row.proves?.replace("{distance}", row.distance));
 
+function keep(row, blob) {
+  if (!args.includes("--save")) return;
+  const dir = new URL("../../../.scenarios/", import.meta.url);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(new URL(row.kind.toLowerCase().replace(/[^a-z]+/g, "-") + ".vhsave", dir), blob);
+}
+
 let selfChecked = false;
+function selfCheck(s) {
+  if (selfChecked) return;
+  const hero = s.mirror.get(at(s.hero.x, s.hero.y));
+  const cell = hero.cell;
+  hero.cell = { ...cell, ch: " " };
+  if (!parity(s).some((b) => b.startsWith(`(${s.hero.x},${s.hero.y})`))) fail("map parity cannot see a blanked cell");
+  hero.cell = cell;
+  selfChecked = true;
+}
+
+/** Every TTY bolt in the frames arrived as an effect; returns the beam-trail cell count. */
+function checkFrames(frames, after) {
+  if (after.effects && !frames.length) fail(`${after.effects} effect events but no map frame was captured`);
+  // A blast's events all come with its first frame while the TTY grows it: an effect may lead by frames, or lag by one.
+  const same = (b) => (e) => e.x === b.x && e.y === b.y && e.ch === b.ch && e.rgb === b.rgb;
+  // The beam trail: display_bolt redraws a cell its head crossed as "*" in its colour; on_bolt sends only the head.
+  const crossed = (b) => (e) => e.beam && e.x === b.x && e.y === b.y && e.rgb === b.rgb;
+  const trail = new Set();
+  frames.forEach(({ tty, halluc }, i) => {
+    let phantoms = 0; // as in parity()
+    for (const b of tty) {
+      if (frames.slice(0, i + 2).some((f) => f.fx.some(same(b)))) continue;
+      if (b.ch === "*" && frames.slice(0, i).some((f) => f.fx.some(crossed(b)))) trail.add(`${b.x},${b.y}`);
+      else if (!(halluc && b.phantom && ++phantoms <= PHANTOM_CAP))
+        fail(`the TTY drew "${b.ch}" at (${b.x},${b.y}) with no matching effect event`);
+    }
+  });
+  return trail.size;
+}
+
+async function quitNoSave(s) {
+  await send(s, [CTRL_A, "X", "y"]);
+  if (s.quit?.msg !== "user choice") fail(`quit without saving ended as ${JSON.stringify(s.quit)}`);
+  await s.engine.close();
+}
+
 async function scenario(row, base) {
   const tval = row.kind.split("/")[0];
   if (!USE[tval]) fail(`no use key for ${tval}`);
@@ -408,22 +470,11 @@ async function scenario(row, base) {
 
   if (row.via === "hand" && (!row.effect || !row.proves)) fail("a hand row needs an effect and a proves sentence");
   const { blob, item } = await setup(row, base);
-  if (args.includes("--save")) {
-    const dir = new URL("../../../.scenarios/", import.meta.url);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(new URL(row.kind.toLowerCase().replace(/[^a-z]+/g, "-") + ".vhsave", dir), blob);
-  }
+  keep(row, blob);
 
   const s = await boot(blob);
   await send(s, [KC_ENTER]);
-  if (!selfChecked) {
-    const hero = s.mirror.get(at(s.hero.x, s.hero.y));
-    const cell = hero.cell;
-    hero.cell = { ...cell, ch: " " };
-    if (!parity(s).some((b) => b.startsWith(`(${s.hero.x},${s.hero.y})`))) fail("map parity cannot see a blanked cell");
-    hero.cell = cell;
-    selfChecked = true;
-  }
+  selfCheck(s);
   const before = snapshot(s, { messages: 0, effects: 0 });
   if ("appears" in row.expect && before.near.some((c) => c.d === 1 && c.cell.category === "being"))
     fail(`a being is already drawn beside the hero`);
@@ -444,34 +495,52 @@ async function scenario(row, base) {
   const frames = s.frames;
   s.frames = null;
   if (!s.parityChecks) fail("map parity never ran");
-  if (after.effects && !frames.length) fail(`${after.effects} effect events but no map frame was captured`);
-
-  // A blast's events all come with its first frame while the TTY grows it: an effect may lead by frames, or lag by one.
-  const same = (b) => (e) => e.x === b.x && e.y === b.y && e.ch === b.ch && e.rgb === b.rgb;
-  // The beam trail: display_bolt redraws a cell its head crossed as "*" in its colour; on_bolt sends only the head.
-  const crossed = (b) => (e) => e.beam && e.x === b.x && e.y === b.y && e.rgb === b.rgb;
-  const trail = new Set();
-  frames.forEach(({ tty, halluc }, i) => {
-    let phantoms = 0; // as in parity()
-    for (const b of tty) {
-      if (frames.slice(0, i + 2).some((f) => f.fx.some(same(b)))) continue;
-      if (b.ch === "*" && frames.slice(0, i).some((f) => f.fx.some(crossed(b)))) trail.add(`${b.x},${b.y}`);
-      else if (!(halluc && b.phantom && ++phantoms <= PHANTOM_CAP))
-        fail(`the TTY drew "${b.ch}" at (${b.x},${b.y}) with no matching effect event`);
-    }
-  });
-  row.trail = trail.size;
+  row.trail = checkFrames(frames, after);
   if (!s.mirror.get(at(s.hero.x, s.hero.y))?.cell.hero) fail("the hero is not on the map");
   for (const [k, v] of Object.entries(row.expect))
     if (!EXPECT[k](v, after, before)) fail(`${k} did not hold; messages: ${after.messages.join(" | ")}`);
 
-  await send(s, [CTRL_A, "X", "y"]);
-  if (s.quit?.msg !== "user choice") fail(`quit without saving ended as ${JSON.stringify(s.quit)}`);
-  await s.engine.close();
+  await quitNoSave(s);
   const bolts = new Set(frames.flatMap((f) => f.tty.map((b) => `${b.x},${b.y},${b.ch}`))).size;
   if ("effects" in row.expect && !bolts) fail("no bolt reached the TTY");
   const proves = filled(row) ?? `${row.accepted}, so this proves only that the view matched the TTY and the use was accepted, not the effect.`;
   return { effect: row.seen, proves, trail: row.trail };
+}
+
+const beings = (s) => near(s, 1).filter((c) => c.cell.category === "being").map((c) => c.text ?? "(undescribed)").join(", ") || "none drawn";
+
+/** A monster roster row: summoned by index beside the hero, Look names it (or, hidden, does not), and still does after a reload. */
+async function roster(row, base) {
+  const re = new RegExp(`^${row.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: \\(|$)`); // "a kobold" is not "a large kobold"
+  const named = (s) => EXPECT.appears(re, { near: near(s, 1) });
+  const s = await boot(base);
+  await send(s, [KC_ENTER]);
+  selfCheck(s);
+  if (near(s, 1).some((c) => c.cell.category === "being")) fail("a being is already drawn beside the hero");
+
+  const mark = { messages: s.messages.length, effects: s.effects.length };
+  s.frames = [];
+  s.fxSeen = s.effects.length;
+  await send(s, [CTRL_A, "n", String(row.race), KC_ENTER]);
+  const refused = s.messages.slice(mark.messages).find((m) => /^(Could not place monster|No monster found)\.$/.test(m));
+  if (refused) fail(`the summon was refused: ${refused}`);
+  if (s.quit) fail(`the engine quit mid-scenario: ${JSON.stringify(s.quit)}`);
+  const after = snapshot(s, mark);
+  const frames = s.frames;
+  s.frames = null;
+  if (!s.parityChecks) fail("map parity never ran");
+  row.trail = checkFrames(frames, after);
+  if (!s.mirror.get(at(s.hero.x, s.hero.y))?.cell.hero) fail("the hero is not on the map");
+  if (row.hidden && named(s)) fail("predicted hidden, but Look names it beside the hero");
+  if (!row.hidden && !named(s)) fail(`Look names no "${row.name}" beside the hero; beside it: ${beings(s)}`);
+
+  const blob = await saveExit(s);
+  keep(row, blob);
+  const t = await boot(blob);
+  await send(t, [KC_ENTER]);
+  if (!row.hidden && !named(t)) fail(`after the reload Look names no "${row.name}" beside the hero; beside it: ${beings(t)}`);
+  await quitNoSave(t);
+  return { effect: row.effect, proves: row.proves, trail: row.trail };
 }
 
 /** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
@@ -497,22 +566,41 @@ async function listKinds(base) {
 
 /** The hand row, else a generated one with its template's fields bar the effect, which the engine states; via says which: "hand", the template key or "acceptance". */
 function rowFor(kind) {
+  if (kind.startsWith(MONSTERS)) return raceRow(kind);
   const hand = ROWS.find((r) => r.kind === kind);
   if (hand) return { ...hand, via: "hand" };
   const { key = "acceptance", effect: _, ...fields } = templateOf(kind) ?? {};
   return { expect: {}, ...fields, kind, via: key };
 }
 
-async function buildBase() {
+/** A roster row: race is the monster.txt index the summon prompt takes, name what Look calls it. */
+function raceRow(kind) {
+  const race = ROSTER.indexOf(kind), r = RACES[race] ?? fail(`no race named "${kind.slice(MONSTERS.length)}" in monster.txt`);
+  const name = lookName(r), hidden = hiddenBy(r);
+  return { kind, race, name, hidden,
+    effect: `Summons race ${race} of monster.txt (depth ${r.depth}) by index beside the taunting hero, who sees invisible.`,
+    proves: hidden ? `Only map parity and the engine accepting the summon are checked, because it is hidden: ${HIDDEN[hidden]}.`
+      : `No being is drawn beside the hero before the summon; after it the view draws one there that Look names exactly "${name}", and still does after a save and a reload from its blob.` };
+}
+
+// TIMED_INC:TAUNT's on-begin message (player_timed.txt).
+const TAUNTED = "You start aggravating your enemies!";
+async function buildBase(prep) {
   const s = await boot(null);
   await send(s, BASE);
+  if (prep) {
+    const from = s.messages.length;
+    await send(s, prep.keys);
+    if (!s.messages.slice(from).includes(TAUNTED)) fail(`the taunt did not take: ${s.messages.slice(from).join(" | ") || "no messages"}`);
+    await use(s, prep.wear, await create(s, prep.wear), {});
+  }
   return saveExit(s);
 }
 
 /** One row's error (null on a pass) and sentences; a failed row's engine is closed so the next owns the volume. */
 async function attempt(row, base) {
   try {
-    return { error: null, ...await scenario(row, base) };
+    return { error: null, ...await (row.race === undefined ? scenario(row, base) : roster(row, base)) };
   } catch (e) {
     await live?.engine.close().catch(() => {});
     return { error: String(e.message).replace(/^FAIL: /, ""), effect: row.seen ?? row.effect,
@@ -543,21 +631,28 @@ function checkCoverage(kinds, todo) {
   for (const [tval, key] of Object.entries(USE)) if (!USED[key]) fail(`${tval}: use key "${key}" has no acceptance check`);
   const tvals = new Set(kinds.map((k) => k.split("/")[0]));
   for (const tval of tvals) if (!USE[tval] && !NOT_EXERCISED[tval]) fail(`menu tval ${tval} has no use key and no reason`);
-  const keys = [...Object.keys(USE), ...ON_FLOOR, ...Object.keys(NOT_EXERCISED),
+  const keys = [...Object.keys(USE), ...ON_FLOOR, ...Object.keys(NOT_EXERCISED).filter((k) => !k.startsWith(MONSTERS)),
     ...ROWS.flatMap((r) => [r.kind, r.prep, r.carry].filter(Boolean))];
   for (const k of keys) if (!(k.includes("/") ? kinds.includes(k) : tvals.has(k))) fail(`${k} names nothing the menus list`);
 }
 
+/** The race scrape is whole (record 0 the player, one per name: line), every Monsters key names a race, every HIDDEN reason is used. */
+function checkRoster() {
+  if (RACES[0]?.name !== "<player>" || RACES.length !== gamedata("monster").match(/^name:/gm).length)
+    fail(`the monster.txt scrape came back short: ${RACES.length} records, the first "${RACES[0]?.name}"`);
+  for (const k of Object.keys(NOT_EXERCISED)) if (k.startsWith(MONSTERS) && !ROSTER.includes(k)) fail(`${k} names no race in monster.txt`);
+  const used = new Set(RACES.map(hiddenBy));
+  for (const key of Object.keys(HIDDEN)) if (!used.has(key)) fail(`hidden reason ${key}: no race has it`);
+}
+
 // Ten times the slowest row a measured sweep took (2.0 s, Staffs/Starlight).
 const ROW_DEADLINE_MS = 20_000;
+// Ten times the slowest roster row (0.29 s, paladin); a child peaks at 1.2 GB, so four at a time.
+const MONSTER_DEADLINE_MS = 3_000, MONSTER_LANES = 4;
 
-if (args.includes("--sweep")) {
-  const base = await buildBase();
-  const kinds = await listKinds(base);
-  const why = (k) => NOT_EXERCISED[k] ?? NOT_EXERCISED[k.split("/")[0]];
-  const todo = kinds.filter((k) => !why(k));
-  checkCoverage(kinds, todo);
-  // ~7.5 MB stays behind per engine instance: 50 rows per child, two at a time.
+/** Runs the rows in child processes, `lanes` at a time, printing each verdict as it lands; a child hung past `deadline` on a row fails it. */
+async function sweep(todo, base, lanes, deadline) {
+  // ~7.5 MB stays behind per engine instance: 50 rows per child.
   const result = new Map(), broken = [];
   const report = (r) => { result.set(r.kind, r); console.log(said(r)); };
   const slices = [];
@@ -568,7 +663,7 @@ if (args.includes("--sweep")) {
     let hung = false, done = false, timer;
     const arm = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => { hung = true; child.kill("SIGKILL"); }, ROW_DEADLINE_MS);
+      timer = setTimeout(() => { hung = true; child.kill("SIGKILL"); }, deadline);
     };
     arm();
     child.send({ base, kinds: slices[n] });
@@ -585,12 +680,39 @@ if (args.includes("--sweep")) {
       resolve();
     };
     child.on("error", (err) => end(`could not run: ${err.message}`));
-    child.on("close", (code, signal) => end(hung ? `hung past ${ROW_DEADLINE_MS / 1000} s`
+    child.on("close", (code, signal) => end(hung ? `hung past ${deadline / 1000} s`
       : code ? `the engine process exited ${code}` : signal ? `the engine process died (${signal})` : null));
   });
   let next = 0;
-  await Promise.all([0, 1].map(async () => { while (next < slices.length) await runSlice(next++); }));
+  await Promise.all(Array.from({ length: lanes }, async () => { while (next < slices.length) await runSlice(next++); }));
   if (broken.length) fail(broken.join("; "));
+  return result;
+}
+
+if (args.includes("--sweep") && args[args.indexOf("--sweep") + 1] === "monsters") {
+  checkRoster();
+  const todo = ROSTER.filter((k) => !NOT_EXERCISED[k]);
+  const result = await sweep(todo, await buildBase(MONSTER_PREP), MONSTER_LANES, MONSTER_DEADLINE_MS);
+  for (const k of ROSTER.filter((k) => NOT_EXERCISED[k])) console.log(`${k}: not exercised, ${NOT_EXERCISED[k]}`);
+  console.log(`${todo.length} rows + ${ROSTER.length - todo.length} not exercised = the ${ROSTER.length} records of monster.txt`);
+  const passed = todo.filter((k) => result.get(k).error === null);
+  const hidden = Object.groupBy(todo.filter((k) => rowFor(k).hidden), (k) => rowFor(k).hidden);
+  console.log(`${passed.filter((k) => !rowFor(k).hidden).length} drawn and named beside the hero, ${Object.values(hidden).flat().length} hidden: `
+    + Object.keys(HIDDEN).map((key) => `${key} ${hidden[key]?.length ?? 0}`).join(", "));
+  const bad = todo.length - passed.length;
+  console.log(`${passed.length} rows ok, ${bad} failed`);
+  if (bad) fail(`${bad} sweep rows failed`);
+  console.log(`OK: monster roster of ${ROSTER.length} records`);
+  process.exit(0);
+}
+
+if (args.includes("--sweep")) {
+  const base = await buildBase();
+  const kinds = await listKinds(base);
+  const why = (k) => NOT_EXERCISED[k] ?? NOT_EXERCISED[k.split("/")[0]];
+  const todo = kinds.filter((k) => !why(k));
+  checkCoverage(kinds, todo);
+  const result = await sweep(todo, base, 2, ROW_DEADLINE_MS);
 
   for (const k of kinds.filter(why)) console.log(`${k}: not exercised, ${why(k)}`);
   console.log(`${todo.length} rows + ${kinds.length - todo.length} not exercised = the ${kinds.length} kinds the menus list`);
@@ -611,8 +733,10 @@ if (args.includes("--sweep")) {
   process.exit(0);
 }
 
-const base = await buildBase();
-if (only && !(await listKinds(base)).includes(only)) fail(`no kind named "${only}" in the create menus`);
+const race = only?.startsWith(MONSTERS);
+if (race) checkRoster();
+const base = await buildBase(race ? MONSTER_PREP : null);
+if (only && !race && !(await listKinds(base)).includes(only)) fail(`no kind named "${only}" in the create menus`);
 const rows = (only ? [only] : ROWS.filter((r) => !r.sweep).map((r) => r.kind)).map(rowFor);
 for (const row of rows) {
   const r = { kind: row.kind, ...await attempt(row, base) };
