@@ -19,6 +19,20 @@ export const MONSTER_PREP = {
   wear: "Rings/See Invisible",
 };
 
+// After the reload, hero turns the hero stands still, cured each turn, while the summoned race acts.
+export const TURNS = 500;
+// Spells culled beside a hero at full health (mon-attack.c remove_bad_spells); one that fires anyway is observed.
+export const STRUCTURAL = {
+  HEAL: "culled while the caster is unhurt", HEAL_KIN: "culled with no injured kin nearby",
+  TELE_TO: "culled with the hero at distance 1", TELE_SELF_TO: "culled with the hero at distance 1",
+};
+// Keyed by a spell's first monster_spell.txt effect, "TYPE:PARAM" then "TYPE": { expect: { <EXPECT key>: value }, effect, proves }.
+export const SPELL_TEMPLATES = {};
+// Keyed by blow effect: { evidence: [/^…$/], effect, proves, expect? }; credited only after the race's own blow line.
+export const BLOW_EFFECTS = {};
+// Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
+export const FLAG_TEMPLATES = {};
+
 // Per-tval use key (ui-game.c); the responder answers the item and direction prompts.
 export const USE = {
   Scrolls: "r", Potions: "q", Food: "E", Mushrooms: "E", Wands: "a", Rods: "z", Staffs: "u",

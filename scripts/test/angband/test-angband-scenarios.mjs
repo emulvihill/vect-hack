@@ -2,13 +2,15 @@
 // view must match the TTY, every TTY bolt must arrive as an effect (a beam trail is named), and the use must take effect as
 // the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4; --sweep runs every menu kind.
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
-// camouflaged one must change a cell instead), and still does after a reload from its blob.
+// camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
+// it acts, and each of its powers is observed, not fired or not exercised.
 import "fake-indexeddb/auto";
 import { fork } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CTRL_X, KC_ENTER, bootAngband, fail } from "./angband-play.mjs";
-import { BASE, HIDDEN, MONSTER_PREP, NOT_EXERCISED, ON_FLOOR, ROWS, TEMPLATES, USE } from "./angband-scenarios.mjs";
+import { BASE, BLOW_EFFECTS, FLAG_TEMPLATES, HIDDEN, MONSTER_PREP, NOT_EXERCISED, ON_FLOOR, ROWS, SPELL_TEMPLATES, STRUCTURAL,
+  TEMPLATES, TURNS, USE } from "./angband-scenarios.mjs";
 import { AngbandClassifier } from "../../../src/modules/angband/classifier.ts";
 import { GRID, GRID_FLAG, GRID_STRIDE } from "../../../src/modules/angband/mapRecords.ts";
 import { KC_ESCAPE } from "../../../src/modules/angband/protocol.ts";
@@ -20,7 +22,7 @@ import { stashPendingImport } from "../../../src/backplane/pendingImport.ts";
 // Angband seeds its RNG from the clock; the savefile then carries it.
 Date.now = () => 1_700_000_000_000;
 
-const CTRL_A = 1;
+const CTRL_A = 1, CTRL_W = 23;
 // The TTY map (ui-term.h SCREEN_WID/SCREEN_ROWS): no last column, no status row.
 const COL_MAP = 13, MAP_RIGHT = COLS - 2, ROW_MAP = 1, MAP_BOTTOM = TTY_ROWS - 2;
 const BOLT = "*|/-\\"; // bolt_pict_wasm's text glyphs
@@ -50,18 +52,99 @@ const BASES = Object.fromEntries(gamedata("monster_base").split("\n\n").flatMap(
 }));
 // monster.txt records in file order, so the index is the ridx; base flags merged (UNAWARE is one), flags-off taken out
 // (mon-init.c). mimics: the glyph of the object a race with mimic: lines hides under, the same as its own in the data.
+// power: spell power, the depth unless spell-power: says; alt: "SPELL:vis|invis|miss" overrides, "" for silence.
 const RACES = gamedata("monster").split("\n\n").flatMap((b) => {
   const name = b.match(/^name:(.*)$/m)?.[1], base = BASES[b.match(/^base:(.*)$/m)?.[1]], off = flagsOf(b, "flags-off");
-  return name ? [{ name, depth: Number(b.match(/^depth:(\d+)/m)?.[1] ?? 0),
+  const depth = Number(b.match(/^depth:(\d+)/m)?.[1] ?? 0);
+  return name ? [{ name, depth, power: Number(b.match(/^spell-power:(\d+)/m)?.[1] ?? depth),
     mimics: /^mimic:/m.test(b) ? b.match(/^glyph:(.*)$/m)?.[1] ?? base?.glyph : null,
-    flags: new Set([...flagsOf(b), ...base?.flags ?? []].filter((f) => !off.includes(f))) }] : [];
+    flags: new Set([...flagsOf(b), ...base?.flags ?? []].filter((f) => !off.includes(f))),
+    spells: flagsOf(b, "spells").filter(Boolean),
+    blows: [...b.matchAll(/^blow:([^:\n]*):?([^:\n]*)/gm)].map(([, method, effect]) => ({ method, effect: effect || "NONE" })),
+    alt: Object.fromEntries([...b.matchAll(/^message-(vis|invis|miss):([^:\n]+):?(.*)$/gm)].map(([, v, spell, text]) => [`${spell}:${v}`, text])),
+  }] : [];
 });
+// monster_spell.txt: each spell's message levels (power-cutoff: opens the next) and its first effect.
+const SPELLS = Object.fromEntries(gamedata("monster_spell").split("\n\n").flatMap((b) => {
+  const name = b.match(/^name:(.*)$/m)?.[1], levels = [{ power: 0 }];
+  for (const [, key, v] of b.matchAll(/^(power-cutoff|message-vis|message-invis|message-miss):(.*)$/gm))
+    if (key === "power-cutoff") levels.push({ power: Number(v) });
+    else levels.at(-1)[key.slice(8)] = v;
+  return name ? [[name, { levels, effect: b.match(/^effect:(.*)$/m)?.[1] }]] : [];
+}));
+// blow_methods.txt: each method's act lines, one picked at random per blow.
+const ACTS = Object.fromEntries(gamedata("blow_methods").split("\n\n").flatMap((b) => {
+  const name = b.match(/^name:(.*)$/m)?.[1];
+  return name ? [[name, [...b.matchAll(/^act:(.*)$/gm)].map((m) => m[1])]] : [];
+}));
 const MONSTERS = "Monsters/";
 const ROSTER = RACES.map((r) => MONSTERS + r.name);
 /** The HIDDEN key that keeps Look from naming the race beside the hero, or null. */
 const hiddenBy = (r) => (r.flags.has("UNAWARE") ? "UNAWARE" : null);
 /** Look's name for the race (mon-desc.c monster_desc, MDESC_IND_VIS): a unique bare, others with "a" or "an". */
 const lookName = (r) => (r.flags.has("UNIQUE") ? r.name : `${/^[aeiou]/i.test(r.name) ? "an" : "a"} ${r.name}`);
+const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * A message template as the engine fills it for race r (mon-spell.c spell_message, mon-blows.c), as a pattern or (rx false) a
+ * sample. {name}: "the <name>" or a unique's bare name, capitalised leading, "," after a NAME_COMMA name unless punctuation
+ * follows (always under std, MDESC_STANDARD), maybe " (offscreen)"; unseen, "something" or "someone".
+ */
+function fill(r, text, { seen = true, rx = true, std = false } = {}) {
+  const parts = text.split(/\{(\w+)\}/), sex = r.flags.has("MALE") ? 1 : r.flags.has("FEMALE") ? 2 : 0;
+  const lit = (t) => (rx ? esc(t) : t);
+  return parts.map((p, i) => {
+    if (i % 2 === 0) return lit(p);
+    const cap = (t) => (i === 1 && !parts[0] ? t[0].toUpperCase() + t.slice(1) : t);
+    if (p === "name" && !seen) return lit(cap(sex ? "someone" : "something"));
+    if (p === "name") {
+      const comma = r.flags.has("NAME_COMMA") && (std || !".!?;:,'".includes(parts[i + 1]?.[0] ?? "")) ? "," : "";
+      return lit(cap(`${r.flags.has("UNIQUE") ? "" : "the "}${r.name}${comma}`)) + (rx ? "(?: \\(offscreen\\))?" : "");
+    }
+    if (p === "pronoun") return seen ? ["its", "his", "her"][sex] : "its";
+    if (p === "type") return rx ? ".+?" : "fire";
+    if (p === "oftype") return rx ? "(?: of .+?)?" : " of fire";
+    return { target: "you", oftarget: "your", has: "have" }[p] ?? "";
+  }).join("");
+}
+/** The race's texts for a spell at the level its spell power reaches (mon-spell.c:109-112); a race override wins. */
+function textsOf(r, spell) {
+  const level = (SPELLS[spell] ?? fail(`${r.name}: no spell ${spell} in monster_spell.txt`)).levels.findLast((l) => l.power <= r.power);
+  return Object.fromEntries(["vis", "miss", "invis"].map((v) => [v, r.alt[`${spell}:${v}`] ?? level[v]]));
+}
+const samples = (r, t) => [t.vis && fill(r, t.vis, { rx: false }), t.miss && fill(r, t.miss, { rx: false }),
+  t.invis && fill(r, t.invis, { seen: false, rx: false })].filter(Boolean);
+// An unseen caster's line names nobody, so any race's power that prints it could have: it credits only if no other does.
+const UNSEEN = Object.groupBy(RACES.flatMap((r) => r.spells.flatMap((s) => {
+  const t = textsOf(r, s).invis;
+  return t ? [fill(r, t, { seen: false, rx: false })] : [];
+})), (x) => x);
+const named = (r) => (re) => new RegExp(re.source.replaceAll("{name}", `(?:${fill(r, "{name}")}|${fill(r, ". {name}").slice(3)})`));
+/** Every power of the race (each spell, each blow effect but HURT, each templated flag), its anchored patterns, or why none. */
+function powersOf(r) {
+  const spells = r.spells.map((name) => {
+    const t = textsOf(r, name), key = SPELLS[name].effect.split(":");
+    const patterns = [t.vis && fill(r, t.vis), t.miss && fill(r, t.miss),
+      t.invis && UNSEEN[fill(r, t.invis, { seen: false, rx: false })].length === 1 && fill(r, t.invis, { seen: false })]
+      .filter(Boolean).map((x) => new RegExp(`^${x}$`));
+    return { name, kind: "spell", texts: t, patterns, template: SPELL_TEMPLATES[key.slice(0, 2).join(":")] ?? SPELL_TEMPLATES[key[0]],
+      reason: STRUCTURAL[name] ?? (patterns.length ? null : "no line of its own: silent, or only a nameless one others print") };
+  });
+  const blows = [...new Set(r.blows.map((b) => b.effect))].filter((e) => e !== "HURT" && e !== "NONE").map((e) => ({
+    name: `blow:${e}`, kind: "blow", effect: e, template: BLOW_EFFECTS[e], patterns: (BLOW_EFFECTS[e]?.evidence ?? []).map(named(r)),
+    reason: BLOW_EFFECTS[e] ? null : "no evidence pattern yet" }));
+  const flags = [...r.flags].filter((f) => FLAG_TEMPLATES[f]).map((f) => ({
+    name: `flag:${f}`, kind: "flag", template: FLAG_TEMPLATES[f], patterns: FLAG_TEMPLATES[f].evidence.map(named(r)), reason: null }));
+  return [...spells, ...blows, ...flags];
+}
+/** The race's blow lines (mon-blows.c display_blow_message_vs_player), each with the effects of the blows that print it. */
+const blowLines = (r) => Object.entries(Object.groupBy(r.blows, (b) => b.method)).flatMap(([method, bs]) => ACTS[method].map((act) => ({
+  re: new RegExp(`^${fill(r, `{name} ${act}${/['!]$/.test(act) ? "" : "."}`, { std: true })}(?: \\(\\d+\\))?$`),
+  effects: new Set(bs.map((b) => b.effect)) })));
+const loose = (t) => t.split(/\{(\w+)\}/).map((p, i) => (i % 2 ? (p === "oftype" ? "(?: of .+?)?" : ".+?") : esc(p))).join("");
+// Any monster's spell or blow line, whoever's: it ends a blow's claim on the effect messages after it.
+const ACTION = new RegExp(`^(?:${[...Object.values(SPELLS).flatMap((s) => s.levels.flatMap((l) => [l.vis, l.miss, l.invis])),
+  ...RACES.flatMap((r) => Object.values(r.alt))].filter(Boolean).map(loose)
+  .concat(Object.values(ACTS).flat().map((a) => `.+ ${loose(a)}[.]?(?: \\(\\d+\\))?`)).join("|")})$`);
 /** The proof template for a used (not worn) kind's effect, and its key. */
 function templateOf(kind) {
   const e = effectOf(kind)?.split(":");
@@ -93,13 +176,13 @@ async function boot(blob) {
       if (ev.name === "level") { s.level = ev; s.hero = null; s.mirror.clear(); }
       if (ev.name === "message") { s.messages.push(ev.text); if (/^You die\./.test(ev.text)) s.dead = true; }
       if (ev.name === "overlay") s.overlay = ev.active;
-      if (ev.name === "flush" && s.frames && !s.overlay) {
+      if (ev.name === "flush" && s.frames && !s.overlay) try { // a throw here would end the process, not the row: send() rethrows it
         // A glyph the records explain a frame later was a record lag, not a bolt.
         const last = s.frames.at(-1);
         if (last) last.tty = last.tty.filter((b) => s.mirror.get(at(b.x, b.y))?.cell.ch !== b.ch);
         s.frames.push({ tty: ttyBolts(s), fx: s.effects.slice(s.fxSeen), halluc: hallucinating(s) });
         s.fxSeen = s.effects.length;
-      }
+      } catch (e) { s.thrown ??= e; }
       if (ev.name !== "map") return;
       const cells = classifier.classify(ev.records);
       cells.forEach(({ x, y, cell }, i) => {
@@ -125,10 +208,11 @@ const top = (s) => s.engine.grid.toText().split("\n")[0].trim();
 const heroOf = (s) => s.hero ?? fail("no PLAYER record in the map stream");
 
 /** Types `keys`, answering -more- and unqueued prompts, to the next command wait; map parity is checked at each. */
-async function send(s, keys, answer = () => null) {
+async function send(s, keys, answer = () => null, limit = 50) {
   const queue = keys.flatMap((k) => (typeof k === "number" ? [k] : [...k]));
-  for (let n = queue.length + 50; ; n--) {
+  for (let n = queue.length + limit; ; n--) {
     await idle(s);
+    if (s.thrown) throw s.thrown;
     if (s.dead) fail(`the hero died: ${s.messages.slice(-3).join(" | ")}`); // no row plays the death screens
     if (s.quit) {
       if (!s.quit.wasNull && s.quit.msg !== "user choice") fail(`the engine died: ${s.quit.msg}`);
@@ -145,7 +229,7 @@ async function send(s, keys, answer = () => null) {
     else if (queue.length) key = queue.shift();
     else if (s.wait.cmd) return;
     else key = answer(line, s) ?? fail(`no answer for the prompt "${line}":\n${s.engine.grid.toText()}`);
-    if (n <= 0) fail(`still at "${line}" after 50 keys`);
+    if (n <= 0) fail(`still at "${line}" after ${limit} keys`);
     const { resolve } = s.wait;
     s.wait = null;
     resolve({ code: typeof key === "number" ? key : key.codePointAt(0), mods: 0 });
@@ -168,15 +252,13 @@ function pick(s, label) {
 
 /** The TTY map's world origin, from its one '@'; `lax` keeps the last one while a blast covers it. */
 function panel(s, lax) {
-  const g = s.engine.grid.cells, hero = heroOf(s);
-  let found = null;
+  const g = s.engine.grid.cells, hero = heroOf(s), found = [];
   for (let y = ROW_MAP; y <= MAP_BOTTOM; y++)
-    for (let x = COL_MAP; x <= MAP_RIGHT; x++)
-      if (g[y][x].ch === "@") {
-        if (found) fail(`two @ on the TTY map:\n${s.engine.grid.toText()}`);
-        found = { x: x - hero.x, y: y - hero.y };
-      }
-  if (found) return (s.panel = found);
+    for (let x = COL_MAP; x <= MAP_RIGHT; x++) if (g[y][x].ch === "@") found.push({ x: x - hero.x, y: y - hero.y });
+  // Hallucination may draw the player's own "@" (ui-map.c hallucinatory_monster picks from r_info[0] on): keep the last origin.
+  const one = found.length === 1 ? found[0] : hallucinating(s) && found.find((o) => o.x === s.panel?.x && o.y === s.panel?.y);
+  if (found.length > 1 && !one) fail(`two @ on the TTY map:\n${s.engine.grid.toText()}`);
+  if (one) return (s.panel = one);
   return (lax && s.panel) || fail(`no @ on the TTY map:\n${s.engine.grid.toText()}`);
 }
 
@@ -547,8 +629,81 @@ async function roster(row, base) {
   const t = await boot(blob);
   await send(t, [KC_ENTER]);
   check(t, "after the reload ");
+  const account = await play(t, row);
   await quitNoSave(t);
-  return { effect: row.effect, proves: row.proves };
+  const played = row.mimics ? "No turn is played: a mimic lies in wait while camouflaged."
+    : account.stop === "nothing to watch" ? "No power has a line to watch, so no turn is played."
+    : `Then the hero stands still, cured each turn, for up to ${TURNS} turns: a power is observed when the engine's own line for it `
+      + "appears in a turn whose checks all held, which shows it fired, not what it did.";
+  const templated = row.powers.filter((p) => p.template && account.observed.some(([n]) => n === p.name)).map((p) => p.template.proves);
+  return { effect: row.effect, proves: [row.proves, played, ...templated].join(" "), trail: row.trail, account };
+}
+
+// -more- prompts one turn may raise: a summoned crowd or a run of breaths prints many lines.
+const PLAY_KEYS = 1000;
+
+/** The hero stands still, cured each turn (Ctrl-A a takes no game time), until every watched power is seen, the level changes, or TURNS. */
+async function play(s, row) {
+  const seen = new Map(), notes = new Map(), level = s.level, watched = row.powers.filter((p) => !p.reason);
+  let turn = 0, died = false, stop = row.mimics ? "camouflaged: no turn played" : null;
+  // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
+  const answer = (line) => (/^Die\? /.test(line) ? ((died = true), "n") : null);
+  if (!stop && watched.length) { // a load leaves wizard mode off (player->wizard is not saved)
+    const from = s.messages.length;
+    await send(s, [CTRL_W]);
+    if (!s.messages.slice(from).includes("Wizard mode on.")) fail(`wizard mode did not come on: ${s.messages.slice(from).join(" | ")}`);
+  }
+  while (!stop) {
+    if (watched.every((p) => seen.has(p.name))) stop = turn ? `all seen at turn ${turn}` : "nothing to watch";
+    else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
+    else {
+      turn++;
+      const mark = { messages: s.messages.length, effects: s.effects.length };
+      const before = row.powers.some((p) => p.template && !seen.has(p.name)) ? snapshot(s, mark) : null;
+      s.frames = [];
+      s.fxSeen = mark.effects;
+      await send(s, [CTRL_A, "a", ","], answer, PLAY_KEYS);
+      if (s.quit) fail(`the engine quit at turn ${turn}: ${JSON.stringify(s.quit)}`);
+      row.trail = (row.trail ?? 0) + checkFrames(s.frames, { effects: s.effects.length - mark.effects });
+      s.frames = null;
+      for (const p of credit(row, s.messages.slice(mark.messages), turn, seen))
+        if (p.template?.expect) notes.set(p.name, judge(s, row, p, before, mark));
+      if (died) stop = `would have died at turn ${turn}`;
+      else if (s.level !== level) stop = `left the level at turn ${turn}`;
+    }
+  }
+  const account = { observed: [], notFired: [], notExercised: [], stop };
+  for (const p of row.powers)
+    if (seen.has(p.name)) account.observed.push([p.name, seen.get(p.name), notes.get(p.name)]);
+    else if (row.mimics || p.reason) account.notExercised.push([p.name, row.mimics ? "camouflaged until revealed" : p.reason]);
+    else account.notFired.push(p.name);
+  return account;
+}
+
+/** Credits the turn's lines in order: a spell by its own line; a blow effect only after the race's line for a blow carrying it, before any other action line. */
+function credit(row, messages, turn, seen) {
+  const hits = [];
+  let carried = null;
+  for (const m of messages) {
+    const spell = row.powers.find((p) => p.kind === "spell" && p.patterns.some((re) => re.test(m)));
+    const blow = row.blowLines.find((b) => b.re.test(m));
+    if (spell || blow || ACTION.test(m)) carried = blow?.effects ?? null;
+    const p = spell ?? row.powers.find((p) => (p.kind === "flag" || carried?.has(p.effect)) && p.patterns.some((re) => re.test(m)));
+    if (p && !seen.has(p.name)) seen.set(p.name, turn), hits.push(p);
+  }
+  return hits;
+}
+
+/** A template's expectation on the turn its power was first seen; skipped by name where that turn cannot show it. */
+function judge(s, row, p, before, mark) {
+  if (/Blind|Halluc/.test(status(s))) return `template skipped: the hero was ${status(s).includes("Blind") ? "blind" : "hallucinating"}`;
+  const after = snapshot(s, mark);
+  for (const [k, v] of Object.entries(p.template.expect)) {
+    const want = typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v;
+    if (EXPECT[k](want, before, before)) return `template skipped: ${k} already held before`;
+    if (!EXPECT[k](want, after, before)) fail(`${p.name}: ${k} did not hold; messages: ${after.messages.join(" | ")}`);
+  }
+  return null;
 }
 
 /** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
@@ -586,7 +741,7 @@ function raceRow(kind) {
   const race = ROSTER.indexOf(kind), r = RACES[race] ?? fail(`no race named "${kind.slice(MONSTERS.length)}" in monster.txt`);
   const name = lookName(r), hidden = hiddenBy(r);
   const alike = RACES.filter((o) => o !== r && hiddenBy(o) && o.mimics === r.mimics).length; // the row cannot tell these from it
-  return { kind, race, name, hidden, mimics: r.mimics,
+  return { kind, race, name, hidden, mimics: r.mimics, powers: powersOf(r), blowLines: blowLines(r),
     effect: `Summons race ${race} of monster.txt (depth ${r.depth}) by index beside the taunting hero, who sees invisible.`,
     proves: hidden ? `Hidden because ${HIDDEN[hidden]}. So Look must not name it beside the hero, and a cell beside the hero must change `
       + `with the summon to draw ${r.mimics ? `the "${r.mimics}" it mimics` : "a being on the floor's own glyph, which only the tap's being flag tells apart"}`
@@ -619,10 +774,15 @@ async function attempt(row, base) {
       trail: row.trail };
   }
 }
-const said = (r) => `${r.kind}: ${verdict(r)}\n  effect: ${r.effect ?? "(not reached)"}\n  proves: ${r.proves ?? "(not reached)"}`;
+const said = (r) => `${r.kind}: ${verdict(r)}\n  effect: ${r.effect ?? "(not reached)"}\n  proves: ${r.proves ?? "(not reached)"}`
+  + (r.account ? `\n  ${accounted(r.account)}` : "");
 const trailed = (r) => (r.trail ? `the beam trail at ${r.trail} cells` : null);
 const verdict = (r) => (r.error !== null ? `FAIL ${r.error}${trailed(r) ? `; also ${trailed(r)}` : ""}`
+  : r.account?.notFired.length ? `NOT FIRED: ${r.account.notFired.join(", ")}${trailed(r) ? `; also ${trailed(r)}` : ""}`
   : trailed(r) ? `BEAM TRAIL: ${trailed(r)}; every other check held` : "ok");
+const accounted = (a) => `observed: ${a.observed.map(([p, turn, note]) => `${p}@${turn}${note ? ` (${note})` : ""}`).join(", ") || "none"}; `
+  + `not fired: ${a.notFired.join(", ") || "none"}; not exercised: ${Object.entries(Object.groupBy(a.notExercised, ([, why]) => why))
+    .map(([why, ps]) => `${ps.map(([p]) => p).join(", ")} (${why})`).join(", ") || "none"}; stop: ${a.stop}`;
 
 if (args.includes("--child")) {
   const { base, kinds } = await new Promise((resolve) => process.once("message", resolve));
@@ -655,12 +815,27 @@ function checkRoster() {
   for (const k of Object.keys(NOT_EXERCISED)) if (k.startsWith(MONSTERS) && !ROSTER.includes(k)) fail(`${k} names no race in monster.txt`);
   const used = new Set(RACES.map(hiddenBy));
   for (const key of Object.keys(HIDDEN)) if (!used.has(key)) fail(`hidden reason ${key}: no race has it`);
+  for (const r of RACES) {
+    for (const b of r.blows) if (!ACTS[b.method]?.length) fail(`${r.name}: blow method ${b.method} has no act line`);
+    // Each spell's patterns match its own lines and no other spell's of the race.
+    const spells = powersOf(r).filter((p) => p.kind === "spell");
+    for (const p of spells) {
+      if (!p.patterns.every((re) => samples(r, p.texts).some((x) => re.test(x)))) fail(`${r.name}: a ${p.name} pattern misses its own line`);
+      for (const q of spells) if (q !== p && samples(r, q.texts).some((x) => p.patterns.some((re) => re.test(x))))
+        fail(`${r.name}: a ${p.name} pattern matches ${q.name}'s line`);
+    }
+  }
+  const keys = { STRUCTURAL: [STRUCTURAL, RACES.flatMap((r) => r.spells)],
+    SPELL_TEMPLATES: [SPELL_TEMPLATES, Object.values(SPELLS).flatMap((sp) => [sp.effect.split(":").slice(0, 2).join(":"), sp.effect.split(":")[0]])],
+    BLOW_EFFECTS: [BLOW_EFFECTS, RACES.flatMap((r) => r.blows.map((b) => b.effect))], FLAG_TEMPLATES: [FLAG_TEMPLATES, RACES.flatMap((r) => [...r.flags])] };
+  for (const [table, [entries, names]] of Object.entries(keys))
+    for (const k of Object.keys(entries)) if (!names.includes(k)) fail(`${table}.${k} names nothing in the gamedata`);
 }
 
 // Ten times the slowest row a measured sweep took (2.0 s, Staffs/Starlight).
 const ROW_DEADLINE_MS = 20_000;
-// Ten times the slowest roster row (0.29 s, paladin); a child peaks at 1.2 GB, so four at a time.
-const MONSTER_DEADLINE_MS = 3_000, MONSTER_LANES = 4;
+// Ten times the slowest row with play (22.7 s, aether vortex, at the turn cap); a child peaks at 1.3 GB, so eight at a time.
+const MONSTER_DEADLINE_MS = 230_000, MONSTER_LANES = 8;
 
 /** Runs the rows in child processes, `lanes` at a time, printing each verdict as it lands; a child hung past `deadline` on a row fails it. */
 async function sweep(todo, base, lanes, deadline) {
@@ -711,8 +886,18 @@ if (args.includes("--sweep") && args[args.indexOf("--sweep") + 1] === "monsters"
   const hidden = Object.groupBy(todo.filter((k) => rowFor(k).hidden), (k) => rowFor(k).hidden);
   console.log(`${passed.filter((k) => !rowFor(k).hidden).length} drawn and named beside the hero, ${Object.values(hidden).flat().length} hidden: `
     + Object.keys(HIDDEN).map((key) => `${key} ${hidden[key]?.length ?? 0}`).join(", "));
+  const accounts = todo.map((k) => result.get(k).account).filter(Boolean);
+  const kindOf = (p) => (p.startsWith("blow:") ? "blow effects" : p.startsWith("flag:") ? "flags" : "spells");
+  const split = (ps) => `${ps.length} (${Object.entries(Object.groupBy(ps, kindOf)).map(([k, v]) => `${k} ${v.length}`).join(", ")})`;
+  const tally = (xs) => Object.entries(Object.groupBy(xs, (x) => x)).map(([x, v]) => `${x} ${v.length}`).join(", ");
+  const unexercised = accounts.flatMap((a) => a.notExercised);
+  console.log(`powers: observed ${split(accounts.flatMap((a) => a.observed.map(([p]) => p)))}, not fired ${split(accounts.flatMap((a) => a.notFired))}, `
+    + `not exercised ${split(unexercised.map(([p]) => p))}`);
+  console.log(`not exercised: ${tally(unexercised.map(([, why]) => why))}`);
+  console.log(`stops: ${tally(accounts.map((a) => a.stop.replace(/ at turn \d+$/, "")))}`);
+  console.log(`${todo.filter((k) => result.get(k).account?.notFired.length).length} rows NOT FIRED`);
   const bad = todo.length - passed.length;
-  console.log(`${passed.length} rows ok, ${bad} failed`);
+  console.log(`${passed.length} rows without a FAIL, ${bad} failed`);
   if (bad) fail(`${bad} sweep rows failed`);
   console.log(`OK: monster roster of ${ROSTER.length} records`);
   process.exit(0);
