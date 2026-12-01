@@ -84,6 +84,8 @@ export class VectorView implements LarnHandler {
     // Kept out of page translation: redrawn on every screen change, so they would be re-translated each time.
     this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
+    // The prompt is five term rows.
+    this.$prompt.style.whiteSpace = "pre-wrap";
 
     document.addEventListener("keydown", this.keydown);
     this.started = this.renderer.start().then(() => {
@@ -231,7 +233,8 @@ export class VectorView implements LarnHandler {
       // and can leave the bloom chain saturated. Visibility hides the scene
       // without changing the renderer's drawing-buffer size.
       this.canvas.style.visibility = this.overlayActive ? "hidden" : "";
-      this.$sidebar.hidden = this.overlayActive;
+      // The panel lists timed effects only, so it is usually blank.
+      this.$sidebar.hidden = this.overlayActive || !this.$sidebar.textContent!.trim();
       this.$overlay.hidden = !this.overlayActive;
       this.$overlay.innerHTML = this.overlayActive ? gridToHtml(this.tty) : "";
     };
