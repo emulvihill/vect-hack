@@ -56,6 +56,12 @@ export const SPELL_TEMPLATES = {
     effect: "SHAPECHANGE: the caster takes one of its shapes (or a race it could summon) for 5+d10 turns, so Look names the shape.",
     proves: "On the turn the spell is first seen, no cell within six is still named for the race: Look names the shape instead.",
     exempt: Object.fromEntries(["Maia of Manwë", "Maia of Varda"].map((n) => [n, "its shapes (elemental, vortex bases) do not exist near DL1, so it keeps its race"])) },
+  WEB: { expect: { look: /^web$/ }, effect: "WEAVE: webs every trap-free floor grid within 1 of the caster (2 above spell power 40, 3 above 80), the hero's included.",
+    proves: "On the turn WEAVE is first seen, Look names a cell within six \"web\", the web trap kind's own name, which none was before." },
+  // The three player traps of depth 1 (trap.txt appear:1); the hero's search skill reveals each.
+  "TOUCH:MAKE_TRAP": { expect: { look: /^(teleport rune|confusion gas trap|siren)$/ },
+    effect: "TRAPS: a radius-3 ball on the hero; each empty floor grid in it gets a random depth-1 trap with chance 1 in 4, revealed at once.",
+    proves: "On the turn TRAPS is first seen, Look names a cell within six as a depth-1 player trap, which only the spell can have added." },
 };
 // Keyed by blow effect: { evidence: [/^…$/], effect, proves, expect? }; credited only after the race's own blow line.
 export const BLOW_EFFECTS = {};
