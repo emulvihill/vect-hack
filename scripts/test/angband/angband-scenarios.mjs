@@ -12,7 +12,7 @@ export const BASE = [
   CTRL_A, "A", CTRL_A, "l", CTRL_A, "z20", ENTER,
 ];
 
-// The monster roster's base adds, after BASE: timed, 10000 turns of each (TIMED_INC) with its on-begin line (player_timed.txt):
+// The monster roster's base adds, after BASE: timed, 10000 turns of each (TIMED_INC) with its first grade's message (player_timed.txt):
 // a taunt, so monsters skip the flee logic (mon-move.c), and the four elemental resists, which the per-turn cure keeps (no poison
 // resist: it would silence blow:POISON); wear, the ring, so an INVISIBLE race is drawn, and armour with pluses for DISENCHANT to
 // strip; carry, a charged wand for DRAIN_CHARGES.
@@ -132,7 +132,7 @@ export const BLOW_EFFECTS = {
   DISENCHANT: { evidence: [/^Your .+ \([a-z]\) (?:was|were) disenchanted!$/],
     effect: "The blow does its damage, then picks a worn slot other than a ring, amulet or light at random; if the item there has a positive plus, a weapon or bow loses a point of to-hit and to-dam, anything else a point of to-ac (sometimes two above +5), and the line is printed.",
     proves: "The engine's line that a worn item was disenchanted followed the race's own blow line: the blow landed on an item with a plus." },
-  // The one wand holds 14 charges: once the row's landings have drained it, later ones print nothing.
+  // The one wand rolled 14 charges on this base (6+d10, object.txt): once the row's landings have drained it, later ones print nothing.
   DRAIN_CHARGES: { evidence: [/^Energy drains from your pack!$/],
     effect: "The blow does its damage, then tries 10 random slots of the 23-slot pack; a charged wand or staff found loses rlev / (its level + 2) + 1 charges, the line is printed, and the monster heals rlev hp per charge, up to its maximum.",
     proves: "'Energy drains from your pack!' followed the race's own blow line: the blow landed and drained the carried wand." },

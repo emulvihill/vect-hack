@@ -302,8 +302,8 @@ function panel(s, lax) {
 
 const status = (s) => s.engine.grid.cells[TTY_ROWS - 1].map((c) => c.ch).join("");
 const hallucinating = (s) => status(s).includes("Halluc");
-/** A TTY phantom: a race or kind glyph where the view shows terrain or the hero (cave-map.c can give its grid one). */
-const phantom = (t, v) => PHANTOM.has(t.ch) && v && (v.hero || v.category !== "being" && v.category !== "item");
+/** A TTY phantom: a race or kind glyph where the view shows terrain, or (onHero) the hero, whose grid cave-map.c can give one. */
+const phantom = (t, v, onHero) => PHANTOM.has(t.ch) && v && (onHero && v.hero || v.category !== "being" && v.category !== "item");
 
 /** TTY map cells the view draws differently (a blank has no colour); phantoms roll apart: the tap's are skipped, the TTY's capped while hallucinating. */
 function parity(s) {
@@ -316,7 +316,7 @@ function parity(s) {
       const t = g[y][x], m = s.mirror.get(at(wx, wy)), v = m?.cell;
       if (m?.flags & GRID_FLAG.HALLUCINATE) continue;
       if (v && v.ch === t.ch && (t.ch === " " || v.rgb === t.rgb)) continue;
-      if (halluc && phantom(t, v) && ++phantoms <= PHANTOM_CAP) continue;
+      if (halluc && phantom(t, v, true) && ++phantoms <= PHANTOM_CAP) continue;
       bad.push(`(${wx},${wy}) TTY "${t.ch}" #${t.rgb.toString(16)} view "${v?.ch}" #${v?.rgb.toString(16)}`);
     }
   return bad;
@@ -888,8 +888,6 @@ function judge(s, row, p, before, mark, lines, sight) {
   if ("arrived" in p.template.expect) {
     const casters = before.near.filter((c) => row.look.test(c.text ?? ""));
     if (!casters.length) return "template skipped: Look named no caster within six of the hero at the turn's start";
-    if (leftInTurn(before, after))
-      return "template skipped: a being that was not there at the turn's start died or left in it, so the summon may not have stayed to be drawn";
     before.landing = new Set();
     for (const c of casters) {
       const crowd = (d) => [...before.names.keys()].filter((k) => k !== at(c.x, c.y) && distance(c, k) <= d + 2).length;
@@ -905,6 +903,8 @@ function judge(s, row, p, before, mark, lines, sight) {
     const want = typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v;
     // A key that reads only the after-snapshot (two parameters) can already hold before the turn; a comparing key cannot.
     if (EXPECT[k].length < 3 && EXPECT[k](want, before)) return `template skipped: ${k} already held before`;
+    if (!EXPECT[k](want, after, before) && k === "arrived" && leftInTurn(before, after))
+      return "template skipped: a being of a race not drawn at the turn's start died or left in it, so the arrival cannot be told apart";
     if (!EXPECT[k](want, after, before)) fail(`${p.name}: ${k} did not hold; messages: ${after.messages.join(" | ")}`);
   }
   return HELD;
@@ -1079,6 +1079,7 @@ function checkRoster() {
       if ("failed" in t && !anchored(t.failed)) fail(`${entry}: failed is a list of anchored failure lines`);
       for (const key of Object.keys(t.expect ?? {})) if (!EXPECT[key]) fail(`${entry}: no expectation ${key}`);
     }
+  if (RACES.some((r) => "BLINK:vis" in r.alt || "TPORT:vis" in r.alt)) fail("a race overrides BLINK's or TPORT's line, which GONE does not read");
   for (const r of RACES) {
     for (const b of r.blows) if (!ACTS[b.method]?.length) fail(`${r.name}: blow method ${b.method} has no act line`);
     // Each spell's patterns match its own lines and no other spell's of the race.
@@ -1093,8 +1094,8 @@ function checkRoster() {
 
 // Ten times the slowest row a measured sweep took (2.0 s, Staffs/Starlight).
 const ROW_DEADLINE_MS = 20_000;
-// About 5x the slowest row (40.1 s, Boldor); a 260 s sweep plus four 200 s stalls in one lane fits package.json's timeout
-// 1080. A child peaked at 1.35 GB (2.07 GB under --save) in the measured runs, so eight at a time.
+// About 5x the slowest row (40.1 s, Boldor); a sweep of up to 321 s (measured under host load) plus four 200 s stalls in one
+// lane fits package.json's timeout 1200. A child peaked at 1.35 GB (2.07 GB under --save) in the measured runs, so eight at a time.
 const MONSTER_DEADLINE_MS = 200_000, MONSTER_LANES = 8;
 
 /** Runs the rows in child processes, `lanes` at a time, printing each verdict as it lands; a child hung past `deadline` on a row fails it. */
