@@ -41,11 +41,8 @@ export const SPELL_TEMPLATES = {
     proves: "The beam runs from the caster toward the hero, and every one of its cells in the hero's view sends an effect event (the hero's own grid, if the beam reaches it, always is): at least one arrives on the turn its line first appears." },
   LASH: { expect: { effects: 1 }, effect: "Whips (2 cells) or spits (3 cells) a beam of its first blow's lash type through the hero.",
     proves: "The lash runs from the caster toward the hero, and every one of its cells in the hero's view sends an effect event (the hero's own grid, if the lash reaches it, always is): at least one arrives on the turn its line first appears." },
-  // A race that carries DARKNESS can unlight the room first, and a summon landing outside the hero's light is not drawn.
-  SUMMON: { expect: { arrived: true }, exempt: Object.fromEntries(["drúadan mage", "necromancer", "drúadan druid", "dúnadan of Angmar",
-    "mummified chieftain", "stiffbeard sorcerer", "Eöl, the Dark Elf", "elder vampire", "Akhorahil the Blind"]
-    .map((n) => [n, "its own DARKNESS can leave the room unlit, so a summon landing outside the hero's light is not drawn"])), effect: "Places awake monsters of the spell's type on empty floor within 4 of the caster in its sight, or prints \"But nothing comes.\" when no eligible race exists at this depth.",
-    proves: "On the turn the summon line first appears, the hero's map draws more beings than at its start, the turn's seen deaths counted back (it draws only monsters the hero can see, cave-map.c map_info), or the engine says \"But nothing comes.\"." },
+  SUMMON: { expect: { arrived: true }, effect: "Places awake monsters of the spell's type on empty floor within 4 of the caster in its sight, or prints \"But nothing comes.\" when no eligible race exists at this depth.",
+    proves: "On the turn the summon line first appears, with the caster drawn, every grid its summon could land on, out to the least distance whose empty grids outnumber the beings that could take them first, in the hero's view at the turn's start and end, and the hero on one cell, the hero's map draws more beings than at its start (the turn's seen deaths counted back) or one race on more cells within six, or the engine says \"But nothing comes.\"." },
   "TELEPORT:AWAY": { expect: { moved: true }, effect: "TELE_AWAY: teleports the hero about 100 grids (hit 100, no save).",
     proves: "The hero's map record is on another cell at the end of the turn the line first appears; the hero never moves otherwise." },
   TELEPORT_TO: { expect: { moved: true }, effect: "TELE_TO: moves the hero to a free grid next to the caster; it is never cast with the hero adjacent.",

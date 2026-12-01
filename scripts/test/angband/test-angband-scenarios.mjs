@@ -281,10 +281,12 @@ function panel(s, lax) {
   const g = s.engine.grid.cells, hero = heroOf(s), found = [];
   for (let y = ROW_MAP; y <= MAP_BOTTOM; y++)
     for (let x = COL_MAP; x <= MAP_RIGHT; x++) if (g[y][x].ch === "@") found.push({ x: x - hero.x, y: y - hero.y });
-  // Hallucination may draw the player's own "@" (ui-map.c hallucinatory_monster picks from r_info[0] on): keep the last
-  // origin, but only while the hero is on the cell of the level it was taken on, so the panel cannot have scrolled.
+  // While the hero is on the cell of the level the last origin was taken on, the panel cannot have scrolled: keep it when
+  // hallucinating (ui-map.c hallucinatory_monster may draw "@", r_info[0]) or mid-command (lax), where a breath may cover the
+  // hero's "@". Mid-command after a move, the hero's old "@" may still show: only the one at the last origin is the hero.
   const kept = s.panel?.from === at(hero.x, hero.y) && s.panel.level === s.level;
-  const one = found.length === 1 ? found[0] : hallucinating(s) && kept && found.find((o) => o.x === s.panel.x && o.y === s.panel.y);
+  if (kept && (lax || hallucinating(s))) return s.panel;
+  const one = found.length === 1 ? found[0] : lax && s.panel?.level === s.level && found.find((o) => o.x === s.panel.x && o.y === s.panel.y);
   if (found.length > 1 && !one) fail(`two @ on the TTY map:\n${s.engine.grid.toText()}`);
   if (one) return (s.panel = { ...one, from: at(hero.x, hero.y), level: s.level });
   return (lax && s.panel) || fail(`no @ on the TTY map:\n${s.engine.grid.toText()}`);
@@ -350,6 +352,8 @@ function snapshot(s, since) {
     near: near(s, 6),
     unseen: cells.filter((c) => c.cell.category === "unseen").length,
     inView: cells.filter((c) => c.flags & GRID_FLAG.IN_VIEW).length,
+    view: new Set(cells.filter((c) => c.flags & GRID_FLAG.IN_VIEW).map((c) => at(c.x, c.y))),
+    category: new Map(cells.map((c) => [at(c.x, c.y), c.cell.category])),
     beings: cells.filter((c) => c.cell.category === "being" && !c.cell.hero).length,
     terrain: new Map(cells.map((c) => [at(c.x, c.y), terrainOf(c.cell)])), // under a being or item, as the view builds it
     messages: s.messages.slice(since.messages),
@@ -375,9 +379,13 @@ const EXPECT = {
   mined: (_, s, b) => [...b.terrain].some(([k, c]) => c === "wall" && s.terrain.get(k) === "floor"),
   moved: (_, s, b) => s.hero.x !== b.hero.x || s.hero.y !== b.hero.y,
   message: (re, s) => s.messages.some((m) => re.test(m)),
-  // More beings drawn in view, counting the turn's seen deaths, than at its start, or the engine's line for a summon that found no race.
-  arrived: (_, s, b) => s.beings + deaths(s.messages) > b.beings || s.messages.includes("But nothing comes."),
+  // More beings drawn in view, counting the turn's seen deaths, than at its start, or one race on more cells within six (another
+  // being may leave the view in the same turn), or the engine's line for a summon that found no race.
+  arrived: (_, s, b) => s.beings + deaths(s.messages) > b.beings || s.messages.includes("But nothing comes.")
+    || Object.entries(races(s)).some(([n, cs]) => cs.length > (races(b)[n]?.length ?? 0)),
 };
+/** Beings drawn within six, by Look's name without its state. */
+const races = (s) => Object.groupBy(s.near.filter((c) => c.cell.category === "being"), (c) => c.text?.replace(/ \(.*$/, "") ?? "");
 const NAMED = ["hurt", "gone", "more"];
 const READS_WITH = ["appears", "look", ...NAMED];
 /** Cells within six naming `name` (a pattern: matching it); none means gone, which no drawn but undescribable being may hide. */
@@ -852,8 +860,6 @@ function credit(row, messages) {
 
 /** A template's expectation on the turn it is judged (the turn's lines of the power given): HELD, or why it was skipped; one that does not hold fails. */
 function judge(s, row, p, before, mark, lines, sight) {
-  const exempt = p.template.exempt?.[row.kind.slice(MONSTERS.length)];
-  if (exempt) return `template skipped: ${exempt}`;
   if (!Object.keys(p.template.expect ?? {}).length) return "template skipped: it has no expectation";
   // The engine prints each cast's failure line right after it: a turn with fewer failures than casts had one that took.
   const failed = p.template.failed?.map(named(RACES[row.race]));
@@ -861,8 +867,23 @@ function judge(s, row, p, before, mark, lines, sight) {
     return "template skipped: the change failed";
   if (/Blind|Halluc/.test(sight)) return `template skipped: the hero was ${sight.includes("Blind") ? "blind" : "hallucinating"}`;
   const after = snapshot(s, mark);
-  // A view-size comparison between two cells compares two places (a teleport, a quake's throw).
-  if (["darkened", "relit"].some((k) => k in p.template.expect) && EXPECT.moved(null, after, before)) return "template skipped: the hero moved during the turn";
+  // A comparison of two views from two cells compares two places (a teleport, a quake's throw).
+  if (["darkened", "relit", "arrived"].some((k) => k in p.template.expect) && EXPECT.moved(null, after, before)) return "template skipped: the hero moved during the turn";
+  // A summon lands on an empty floor grid in its caster's sight at the least distance d (1 to 4) that has one (mon-summon.c
+  // summon_specific) and is drawn only where the hero sees (cave-map.c map_info): darkness, or a summoned race's own
+  // (cave-view.c), may hide it. Judged out to the least d whose empty grids in view outnumber the beings within d + 2 of the
+  // caster that could take them first.
+  if ("arrived" in p.template.expect) {
+    const casters = before.near.filter((c) => row.look.test(c.text ?? ""));
+    if (!casters.length) return "template skipped: the caster was not drawn within six of the hero at the turn's start";
+    for (const c of casters) {
+      const crowd = (d) => [...before.category].filter(([k, cat]) => cat === "being" && k !== at(c.x, c.y) && distance(c, k) <= d + 2).length;
+      const empty = (d) => landing(before, c, d).filter((k) => ["floor", "corridor"].includes(before.category.get(k)) && before.view.has(k)).length;
+      const d = [1, 2, 3, 4].find((n) => empty(n) > crowd(n)) ?? 4;
+      if (landing(before, c, d).some((k) => !before.view.has(k) || !after.view.has(k)))
+        return `template skipped: a grid within ${d} of the caster, where its summon could land, was out of the hero's view at the turn's start or end`;
+    }
+  }
   for (const [k, v] of Object.entries(p.template.expect)) {
     const want = typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v;
     // A key that reads only the after-snapshot (two parameters) can already hold before the turn; a comparing key cannot.
@@ -870,6 +891,28 @@ function judge(s, row, p, before, mark, lines, sight) {
     if (!EXPECT[k](want, after, before)) fail(`${p.name}: ${k} did not hold; messages: ${after.messages.join(" | ")}`);
   }
   return HELD;
+}
+
+/** Angband's distance (cave-view.c) from a cell to a cell or an at() key. */
+function distance(a, b) {
+  const { x, y } = typeof b === "number" ? { x: b % 256, y: b >> 8 } : b, dy = Math.abs(a.y - y), dx = Math.abs(a.x - x);
+  return dy > dx ? dy + (dx >> 1) : dx + (dy >> 1);
+}
+
+/** Grids within r of (x, y) reached past no known wall or closed door: a superset of those in its line of sight. */
+function landing(snap, { x, y }, r) {
+  const far = (g) => distance(g, { x, y }) > r;
+  const reached = new Set([at(x, y)]), todo = [{ x, y }];
+  while (todo.length) {
+    const g = todo.pop();
+    for (const [dx, dy] of Object.keys(DIR).map((d) => d.split(",").map(Number))) {
+      const n = { x: g.x + dx, y: g.y + dy }, k = at(n.x, n.y);
+      if (reached.has(k) || far(n) || ["wall", "door"].includes(snap.terrain.get(k))) continue;
+      reached.add(k);
+      todo.push(n);
+    }
+  }
+  return [...reached];
 }
 
 /** Every "tval/kind" Angband's create menus list, read off the menus themselves. */
@@ -997,7 +1040,7 @@ function checkRoster() {
       if (table === "STRUCTURAL") continue;
       if (typeof t.effect !== "string" || typeof t.proves !== "string") fail(`${entry} needs an effect and a proves sentence`);
       const anchored = (res) => Array.isArray(res) && res.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source));
-      const fields = ["effect", "proves", "expect", "exempt", "failed", "cured", "lit", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"],
+      const fields = ["effect", "proves", "expect", "failed", "cured", "lit", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"],
         ...table === "BLOW_EFFECTS" ? ["saved", "leads"] : [], ...table === "FLAG_TEMPLATES" ? ["watch"] : []];
       for (const f of Object.keys(t)) if (!fields.includes(f)) fail(`${entry}: unknown field ${f}`);
       for (const f of ["leads", "cured", "lit"]) if (f in t && typeof t[f] !== "boolean") fail(`${entry}: ${f} is true or false`);
@@ -1006,7 +1049,6 @@ function checkRoster() {
       for (const k of Object.keys(t.watch ?? {})) if (EXPECT[k]?.length !== 3) fail(`${entry}: watch key ${k} must compare with the start of play`);
       if ("saved" in t && !anchored(t.saved)) fail(`${entry}: saved is a list of anchored save lines`);
       if ("failed" in t && !anchored(t.failed)) fail(`${entry}: failed is a list of anchored failure lines`);
-      for (const n of Object.keys(t.exempt ?? {})) if (!ROSTER.includes(MONSTERS + n)) fail(`${entry} exempts "${n}", no race`);
       for (const key of Object.keys(t.expect ?? {})) if (!EXPECT[key]) fail(`${entry}: no expectation ${key}`);
     }
   for (const r of RACES) {
