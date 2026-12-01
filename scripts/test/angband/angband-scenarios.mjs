@@ -70,6 +70,9 @@ export const BLOW_EFFECTS = {
     .map(([e, line]) => [e, { evidence: [new RegExp(`^You are ${line.replace(".", "\\.")}$`)], leads: true,
       effect: `The blow prints its element line, then deals the larger of its physical and its ${e.toLowerCase()} damage, which may destroy unworn items.`,
       proves: "The engine's own element line for this blow came right before the race's blow line of a method carrying it, so the element handler ran." }])),
+  POISON: { evidence: [/^You are poisoned!$/, /^You are more poisoned!$/],
+    effect: "A hit does poison damage, then adds 5 + 1d(level) turns of poison; poison stacks.",
+    proves: "The poison line followed the race's own blow line: the timer started, or rose on a second poison blow in the turn." },
 };
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
