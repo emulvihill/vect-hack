@@ -1,8 +1,8 @@
 // Angband item scenarios (rows in angband-scenarios.mjs), each replayed from its persisted save: at every command wait the
 // view must match the TTY, every TTY bolt must arrive as an effect (a beam trail is named), and the use must take effect as
 // the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4 (and, for a monster row,
-// <slug>.prelude.json, the keys before play, and <slug>.turns.json and .keys.json, each played turn's lines and keys), in a
-// sweep too; --sweep runs every menu kind.
+// <slug>.prelude.json, the keys and lines before play, and <slug>.turns.json and .keys.json, each played turn's lines and
+// keys), in a sweep too; --sweep runs every menu kind.
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
 // it acts, and each of its powers is observed, resisted, not fired or not exercised (the totals count a failed row's as not reached).
@@ -670,7 +670,7 @@ async function roster(row, base) {
   const blob = await saveExit(s);
   keep(row, blob);
   const t = await boot(blob);
-  t.log = []; // the prelude: every key from the load to the first played turn
+  t.log = [], t.logFrom = t.messages.length; // the prelude: every key and line from the load to the first played turn
   await send(t, [KC_ENTER]);
   check(t, "after the reload ");
   let whole = null; // Look's health word for the revealed race
@@ -772,7 +772,7 @@ async function play(s, row) {
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
     else {
       turn++;
-      if (turn === 1) row.prelude = s.log;
+      if (turn === 1) row.prelude = { keys: s.log, lines: s.messages.slice(s.logFrom) };
       row.keys.push(s.log = []);
       clock = `${row.kind}: turn ${turn} of ${TURNS}`;
       const mark = { messages: s.messages.length, effects: s.effects.length };
@@ -817,7 +817,7 @@ async function play(s, row) {
     }
   }
   clock = row.kind;
-  if (!turn) row.prelude = s.log;
+  if (!turn) row.prelude = { keys: s.log, lines: s.messages.slice(s.logFrom) };
   s.log = null;
   for (const p of row.powers) if (p.template && seen.has(p.name) && !judged.has(p.name)) notes.set(p.name, "template skipped: the spell only ever missed");
   const account = { observed: [], notFired: [], notExercised: [], stop, resisted: [] };
