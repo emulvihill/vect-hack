@@ -4,7 +4,7 @@
 // <slug>.turns.json, each played turn's lines); --sweep runs every menu kind.
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
-// it acts, and each of its powers is observed, not fired or not exercised (the totals count a failed row's as not reached).
+// it acts, and each of its powers is observed, resisted, not fired or not exercised (the totals count a failed row's as not reached).
 // --watch <ms> redraws the TTY, its status row joined to ours, at each command wait whose text changed, then pauses, so a
 // person can follow the rows of a single run (--only, or the hand rows); refused with --sweep (rows play in child processes).
 import "fake-indexeddb/auto";
@@ -667,7 +667,8 @@ async function roster(row, base) {
     : `Then the hero stands still, cured each turn, for up to ${TURNS} turns (a turn is one stand-still command; a paralysed hero `
       + "lets several game turns pass inside one): a power is observed when the engine's own line for it, from a monster of this race, "
       + "appears in a turn whose checks all held, which shows it fired, not what it did.";
-  const templated = row.powers.filter((p) => account.observed.some(([n, , note]) => n === p.name && note === HELD)).map((p) => p.template.proves);
+  const templated = row.powers.filter((p) => [...account.observed, ...account.resisted].some(([n, , note]) => n === p.name && note?.startsWith(HELD)))
+    .map((p) => p.template.proves);
   return { effect: row.effect, proves: [row.proves, played, ...templated].join(" "), trail: row.trail, account };
 }
 
@@ -677,7 +678,9 @@ const HELD = "template held";
 
 /** The hero stands still, cured each turn (Ctrl-A a takes no game time), until every watched power is seen, the level changes, or TURNS. */
 async function play(s, row) {
-  const seen = new Map(), notes = new Map(), saved = new Set(), level = s.level, watched = row.powers.filter((p) => !p.reason);
+  const seen = new Map(), notes = new Map(), saved = new Set(), judged = new Set(), level = s.level, watched = row.powers.filter((p) => !p.reason);
+  // A templated missile that has only missed drew nothing yet: the row keeps playing for its first hit.
+  const done = (p) => seen.has(p.name) && !(p.template && p.miss && !judged.has(p.name));
   row.turns = [];
   const lies = row.hidden && row.mimics; // a camouflaged mimic skips its turns (mon-move.c monster_is_mimicking)
   let turn = 0, died = false, stop = lies ? "camouflaged: no turn played" : null;
@@ -689,13 +692,13 @@ async function play(s, row) {
     if (!s.messages.slice(from).includes("Wizard mode on.")) fail(`wizard mode did not come on: ${s.messages.slice(from).join(" | ")}`);
   }
   while (!stop) {
-    if (watched.every((p) => seen.has(p.name))) stop = turn ? `all seen at turn ${turn}` : "nothing to watch";
+    if (watched.every(done)) stop = turn ? `all seen at turn ${turn}` : "nothing to watch";
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
     else {
       turn++;
       clock = `${row.kind}: turn ${turn} of ${TURNS}`;
       const mark = { messages: s.messages.length, effects: s.effects.length };
-      const before = row.powers.some((p) => p.template && !seen.has(p.name)) ? snapshot(s, mark) : null;
+      const before = row.powers.some((p) => p.template && !judged.has(p.name)) ? snapshot(s, mark) : null;
       s.frames = [];
       s.fxSeen = mark.effects;
       const checks = s.parityChecks;
@@ -707,16 +710,21 @@ async function play(s, row) {
       // A turn that ends in town shows another level, so it judges nothing.
       const away = died ? "the hero would have died" : s.level !== level ? "the hero left the level" : null;
       row.turns.push(s.messages.slice(mark.messages));
-      for (const { p, line, save } of credit(row, row.turns.at(-1), turn, seen)) {
-        if (save) saved.add(p.name);
-        if (p.template) notes.set(p.name, away ? `template skipped: ${away}` : p.miss?.test(line) ? "template skipped: the spell missed"
-          : judge(s, row, p, before, mark));
+      const hits = credit(row, row.turns.at(-1));
+      for (const { p, save } of hits) if (!seen.has(p.name)) seen.set(p.name, turn), save && saved.add(p.name);
+      for (const p of new Set(hits.map((h) => h.p))) {
+        const lines = hits.filter((h) => h.p === p).map((h) => h.line);
+        if (!p.template || judged.has(p.name) || (!away && p.miss && lines.every((l) => p.miss.test(l)))) continue;
+        judged.add(p.name);
+        const note = away ? `template skipped: ${away}` : judge(s, row, p, before, mark, lines);
+        notes.set(p.name, turn === seen.get(p.name) ? note : `${note} at its first hit, turn ${turn}`);
       }
       if (died) stop = `would have died at turn ${turn}`;
       else if (s.level !== level) stop = `left the level at turn ${turn}`;
     }
   }
   clock = row.kind;
+  for (const p of row.powers) if (p.template && seen.has(p.name) && !judged.has(p.name)) notes.set(p.name, "template skipped: the spell only ever missed");
   const account = { observed: [], notFired: [], notExercised: [], stop, resisted: [] };
   for (const p of row.powers)
     if (seen.has(p.name)) account[saved.has(p.name) ? "resisted" : "observed"].push([p.name, seen.get(p.name), notes.get(p.name)]);
@@ -726,11 +734,11 @@ async function play(s, row) {
 }
 
 /**
- * Credits the turn's lines in order: a spell by its own line; a blow effect by an evidence (or, resisted, a save) line after the
- * race's blow line for a blow carrying it, before any other action line; a leading effect's line is held for that blow line.
+ * Every line of the turn that credits a power, in order: a spell by its own line; a blow effect by an evidence (or, resisted, a
+ * save) line after the race's blow line for a blow carrying it, before any other action line; a leading line is held for that blow line.
  */
-function credit(row, messages, turn, seen) {
-  const hits = [], take = (p, line, save) => !seen.has(p.name) && (seen.set(p.name, turn), hits.push({ p, line, save }));
+function credit(row, messages) {
+  const hits = [], take = (p, line, save) => hits.push({ p, line, save });
   let carried = null, held = [];
   for (const m of messages) {
     const spell = row.powers.find((p) => p.kind === "spell" && p.patterns.some((re) => re.test(m)));
@@ -746,12 +754,14 @@ function credit(row, messages, turn, seen) {
   return hits;
 }
 
-/** A template's expectation on the turn its power was first seen: HELD, or why it was skipped; one that does not hold fails. */
-function judge(s, row, p, before, mark) {
+/** A template's expectation on the turn it is judged (the turn's lines of the power given): HELD, or why it was skipped; one that does not hold fails. */
+function judge(s, row, p, before, mark, lines) {
   const exempt = p.template.exempt?.[row.kind.slice(MONSTERS.length)];
   if (exempt) return `template skipped: ${exempt}`;
   if (!Object.keys(p.template.expect ?? {}).length) return "template skipped: it has no expectation";
-  if (p.template.failed?.map(named(RACES[row.race])).some((re) => s.messages.slice(mark.messages).some((m) => re.test(m))))
+  // The engine prints each cast's failure line right after it: a turn with fewer failures than casts had one that took.
+  const failed = p.template.failed?.map(named(RACES[row.race]));
+  if (failed && s.messages.slice(mark.messages).filter((m) => failed.some((re) => re.test(m))).length >= lines.length)
     return "template skipped: the change failed";
   if (/Blind|Halluc/.test(status(s))) return `template skipped: the hero was ${status(s).includes("Blind") ? "blind" : "hallucinating"}`;
   const after = snapshot(s, mark);
@@ -885,10 +895,13 @@ function checkRoster() {
       if (!looked[table].includes(k) || table === "BLOW_EFFECTS" && /^(HURT|NONE)$/.test(k)) fail(`${entry}: no race run looks it up`);
       if (table === "STRUCTURAL") continue;
       if (typeof t.effect !== "string" || typeof t.proves !== "string") fail(`${entry} needs an effect and a proves sentence`);
-      const anchored = (res) => res.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source));
+      const anchored = (res) => Array.isArray(res) && res.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source));
+      const fields = ["effect", "proves", "expect", "exempt", "failed", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"], ...table === "BLOW_EFFECTS" ? ["saved", "leads"] : []];
+      for (const f of Object.keys(t)) if (!fields.includes(f)) fail(`${entry}: unknown field ${f}`);
+      if ("leads" in t && typeof t.leads !== "boolean") fail(`${entry}: leads is true or false`);
       if (table !== "SPELL_TEMPLATES" && !(t.evidence?.length && anchored(t.evidence))) fail(`${entry} needs evidence: one or more anchored patterns`);
-      if (t.saved && !(table === "BLOW_EFFECTS" && anchored(t.saved))) fail(`${entry}: saved is anchored save lines, for a blow effect`);
-      if (t.failed && !anchored(t.failed)) fail(`${entry}: failed is anchored failure lines`);
+      if ("saved" in t && !anchored(t.saved)) fail(`${entry}: saved is a list of anchored save lines`);
+      if ("failed" in t && !anchored(t.failed)) fail(`${entry}: failed is a list of anchored failure lines`);
       for (const n of Object.keys(t.exempt ?? {})) if (!ROSTER.includes(MONSTERS + n)) fail(`${entry} exempts "${n}", no race`);
       for (const key of Object.keys(t.expect ?? {})) if (!EXPECT[key]) fail(`${entry}: no expectation ${key}`);
     }
