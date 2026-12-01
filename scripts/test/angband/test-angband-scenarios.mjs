@@ -1,7 +1,7 @@
 // Angband item scenarios (rows in angband-scenarios.mjs), each replayed from its persisted save: at every command wait the
 // view must match the TTY, every TTY bolt must arrive as an effect (a beam trail is named), and the use must take effect as
 // the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4 (and, for a monster row,
-// <slug>.turns.json, each played turn's lines); --sweep runs every menu kind.
+// <slug>.turns.json, each played turn's lines), in a sweep too; --sweep runs every menu kind.
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
 // it acts, and each of its powers is observed, resisted, not fired or not exercised (the totals count a failed row's as not reached).
@@ -990,7 +990,7 @@ async function sweep(todo, base, lanes, deadline) {
   const slices = [];
   for (let i = 0; i < todo.length; i += 50) slices.push(todo.slice(i, i + 50));
   const runSlice = (n) => new Promise((resolve) => {
-    const child = fork(fileURLToPath(import.meta.url), ["--child"],
+    const child = fork(fileURLToPath(import.meta.url), ["--child", ...args.filter((a) => a === "--save")],
       { serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"] });
     let hung = false, done = false, timer;
     const arm = () => {
