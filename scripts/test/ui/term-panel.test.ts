@@ -36,6 +36,12 @@ describe("segmentRow", () => {
     expect(runs(segs("STR:  18  2.5 lb  #.@"))).toEqual([["STR:", false], ["18", false], ["2.5 lb", false], ["#.@", false]]);
   });
 
+  it("cuts a box rule and a key in brackets off the words beside them", () => {
+    expect(runs(segs("| Use a staff (u) |")))
+      .toEqual([["|", false], ["Use a staff", true], ["(u)", false], ["|", false]]);
+    expect(runs(segs("--- press space ---"))).toEqual([["---", false], ["press space", true], ["---", false]]);
+  });
+
   it("does not split at two blanks after a sentence end", () => {
     expect(runs(segs("You see a door.  It is locked."))).toEqual([["You see a door.  It is locked.", true]]);
   });

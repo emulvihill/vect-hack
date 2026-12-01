@@ -11,15 +11,16 @@ interface TermCell { ch: string; rgb?: number }
 
 /**
  * Cuts cells [from, to) into runs at gaps of two or more blanks (a sentence
- * end may have two), after a menu letter such as `a)` and around a key range
- * such as `a-d`. Only a run with a word in it is translatable, and a short
+ * end may have two), after a menu letter such as `a)`, around a key such as
+ * `a-d` or `(d)`, and around a word made only of box or map characters (`|`,
+ * `---`, `#..`). Only a run with a word in it is translatable, and a short
  * all-capitals one (`STR:`, `ESC`) is not a word; `translate: false` (map
  * cells) keeps every run as drawn.
  */
 export function segmentRow(row: readonly TermCell[], from: number, to: number, translate = true): Seg[] {
   const blank = (i: number) => i < to && row[i]!.ch === " ";
   const keys = new Set<number>();
-  for (const m of row.map((c) => c.ch[0]).join("").matchAll(/\b\w-\w\b/g))
+  for (const m of row.map((c) => c.ch[0]).join("").matchAll(/\b\w-\w\b|\(\w\)/g))
     for (let i = 0; i < 3; i++) keys.add(m.index + i);
   const segs: Seg[] = [];
   let x = from;
@@ -28,13 +29,18 @@ export function segmentRow(row: readonly TermCell[], from: number, to: number, t
   while (x < to) {
     const start = x;
     const solid = (i: number) => i < to && !blank(i) && keys.has(i) === keys.has(start);
+    // the word that ends or starts at `i` is box or map characters only
+    const rule = (i: number, step: number) => {
+      for (; i >= start && solid(i); i += step) if (!"|+-=_#*.:%~^".includes(row[i]!.ch)) return false;
+      return true;
+    };
     for (;;) {
       while (solid(x)) x++;
       const menuLetter = x - start === 2 && row[x - 1]!.ch === ")";
       if (!blank(x) || menuLetter) break;
       // one blank between words, or two after the end of a sentence
       const gap = solid(x + 1) ? 1 : /[.!?]/.test(row[x - 1]!.ch) && blank(x + 1) && solid(x + 2) ? 2 : 0;
-      if (!gap) break;
+      if (!gap || rule(x - 1, -1) || rule(x + gap, 1)) break;
       x += gap;
     }
     const parts: Part[] = [];
