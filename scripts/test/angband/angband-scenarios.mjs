@@ -41,6 +41,8 @@ export const SPELL_TEMPLATES = {
     proves: "The beam's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
   LASH: { expect: { effects: 1 }, effect: "Whips (2 cells) or spits (3 cells) a beam of its first blow's lash type through the hero.",
     proves: "The lash's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
+  SUMMON: { expect: { arrived: true }, effect: "Places awake monsters of the spell's type on empty floor within 4 of the caster in its sight, or prints \"But nothing comes.\" when no eligible race exists at this depth.",
+    proves: "On the turn the summon line first appears, more beings are drawn within six of the hero than at its start, or the engine says \"But nothing comes.\"." },
 };
 // Keyed by blow effect: { evidence: [/^…$/], effect, proves, expect? }; credited only after the race's own blow line.
 export const BLOW_EFFECTS = {};
