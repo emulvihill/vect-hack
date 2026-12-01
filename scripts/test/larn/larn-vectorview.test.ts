@@ -156,6 +156,8 @@ describe("Larn VectorView", () => {
     view.handle({ name: "clear" });
     view.handle({ name: "flush" });
     await flush();
+    const sidebar = els.get("stage")!.children.find((e) => e.id === "larn-sidebar")!;
+    expect(sidebar.hidden).toBe(true);
     // After clear() the regions are blank; re-seed and re-flush for the assertions.
     view.handle({ name: "text", x: 0, y: 17, rgb: 0xffffff, text: "Spells:  0( 0)" });
     view.handle({ name: "text", x: 69, y: 0, rgb: 0xffcc00, text: "stealth" });
@@ -164,7 +166,7 @@ describe("Larn VectorView", () => {
     view.handle({ name: "curs", x: 79, y: 23 });
     await flush();
     expect(els.get("status")!.innerHTML).toContain("Spells:");
-    const sidebar = els.get("stage")!.children.find((e) => e.id === "larn-sidebar")!;
+    expect(sidebar.hidden).toBe(false);
     expect(sidebar.innerHTML).toContain("stealth");
     expect(els.get("prompt")!.innerHTML).toContain("Welcome to Larn");
   });
@@ -173,6 +175,8 @@ describe("Larn VectorView", () => {
     const canvas = els.get("view")!;
     const view = new VectorView(canvas as unknown as HTMLCanvasElement);
     view.handle({ name: "text", x: 0, y: 0, rgb: 0xffffff, text: "Welcome to the game" });
+    // A blank panel stays hidden, so give it an effect.
+    view.handle({ name: "text", x: 69, y: 1, rgb: 0xffcc00, text: "stealth" });
     // Park the cursor off the asserted cell so the cursor span does not split it.
     view.handle({ name: "curs", x: 79, y: 23 });
     view.handle({ name: "overlay", active: true });
