@@ -95,6 +95,13 @@ export const BLOW_EFFECTS = {
   ...Object.fromEntries([10, 20, 40, 80].map((n) => [`EXP_${n}`, { evidence: [/^You feel your life draining away!$/],
     effect: `The blow does its damage, then drains ${n}d6 experience and more from a hero without hold life.`,
     proves: "'You feel your life draining away!' followed the race's own blow line: the experience drain ran." }])),
+  // The debug "make powerful" (18/100 DEX, level 50) makes this hero always save against theft: the save lines credit as resisted.
+  EAT_GOLD: { evidence: [/^Your purse feels lighter\.$/, /^\d+ coins were stolen!$/], saved: [/^You quickly protect your money pouch!$/],
+    effect: "A hit rolls the hero's DEX-and-level save; a failed save takes some gold and the thief teleports away.",
+    proves: "A theft line, or the blow's own save line, followed the race's blow line: the theft handler ran (resisted when the hero saved)." },
+  EAT_ITEM: { evidence: [/^(?:Your|One of your) .+ \(\S\) was stolen!$/], saved: [/^You grab hold of your backpack!$/], expect: { gone: "{name}" },
+    effect: "A hit rolls the same save; a failed save takes one pack item, and the thief teleports away, saved or not.",
+    proves: "A theft or save line followed the race's blow line, and the thief is no longer within six: the handler ran and set its hit-and-run blink." },
 };
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
