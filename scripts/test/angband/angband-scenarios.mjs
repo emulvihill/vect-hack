@@ -27,7 +27,21 @@ export const STRUCTURAL = {
   TELE_TO: "culled with the hero at distance 1", TELE_SELF_TO: "culled with the hero at distance 1",
 };
 // Keyed by a spell's first monster_spell.txt effect, "TYPE:PARAM" then "TYPE": { expect: { <EXPECT key>: value }, effect, proves }.
-export const SPELL_TEMPLATES = {};
+export const SPELL_TEMPLATES = {
+  // Projections from beside the hero: the hero's own grid is always in view, so a cast that drew nothing sends no effect.
+  BREATH: { expect: { effects: 1 }, effect: "Breathes an arc of its element from its own grid through the hero's (hit 100, no save).",
+    proves: "At least one effect event arrives on the turn the breath line first appears: the arc was drawn, not just announced." },
+  BALL: { expect: { effects: 2 }, effect: "Casts a ball (BA_* or STORM) that travels the one grid to the hero and explodes on the hero's grid.",
+    proves: "At least two effect events (the travel cell and the blast) arrive on the turn the ball's line first appears." },
+  "BOLT:ARROW": { expect: { effects: 1 }, effect: "Fires or hurls a missile (SHOT, ARROW, BOLT, BOULDER); a hit projects a bolt to the hero, a miss draws nothing.",
+    proves: "At least one bolt effect event arrives on the turn the hit line first appears; a turn credited by the miss line is not judged." },
+  BOLT: { expect: { effects: 1 }, effect: "Casts a bolt of an element or a magic missile at the hero (hit 100).",
+    proves: "At least one bolt effect event arrives on the turn the cast line first appears." },
+  SHORT_BEAM: { expect: { effects: 1 }, effect: "Fires a beam of set length (BE_ELEC 5, BE_NETH 10 cells) from the caster through the hero.",
+    proves: "The beam's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
+  LASH: { expect: { effects: 1 }, effect: "Whips (2 cells) or spits (3 cells) a beam of its first blow's lash type through the hero.",
+    proves: "The lash's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
+};
 // Keyed by blow effect: { evidence: [/^…$/], effect, proves, expect? }; credited only after the race's own blow line.
 export const BLOW_EFFECTS = {};
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
