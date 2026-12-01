@@ -898,7 +898,7 @@ function checkRoster() {
 
 // Ten times the slowest row a measured sweep took (2.0 s, Staffs/Starlight).
 const ROW_DEADLINE_MS = 20_000;
-// About 5x the slowest row (22.7 s, aether vortex); a ~190 s sweep plus three 120 s stalls in one lane fits package.json's
+// About 5x the slowest row (22.7 s, aether vortex); a ~220 s sweep plus three 120 s stalls in one lane fits package.json's
 // timeout 600. A child peaked at 1.63 GB in the measured runs, so eight at a time.
 const MONSTER_DEADLINE_MS = 120_000, MONSTER_LANES = 8;
 
