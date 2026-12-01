@@ -177,6 +177,7 @@ if (watch !== null && !(watch >= 0)) fail("--watch needs a pause in ms");
 if (watch !== null && args.includes("--sweep")) fail("--watch follows a single run: a sweep's rows play in child processes");
 let clock = ""; // the watched status line: the row, and the turn while it plays
 const at = (x, y) => y * 256 + x;
+const MAX_RANGE = 256; // near() radius that takes in the whole level
 // Left in the volume after each export: a boot that really loaded its blob has none.
 const CANARY = `${VOLUMES.angband.mountpoint}/save/canary`;
 let live = null; // the newest session, closed when its row fails
@@ -670,8 +671,32 @@ async function roster(row, base) {
     if (row.mimics && !t.messages.slice(from).some((m) => /^The .+ was really a monster!$/.test(m)))
       fail(`a mimic's reveal printed no "was really a monster" line: ${t.messages.slice(from).join(" | ")}`);
   }
-  const account = await play(t, row);
-  keep(row, JSON.stringify(row.turns), ".turns.json"); // each played turn's lines, as credit() read them
+  const home = t.level, account = await play(t, row);
+  keep(row, JSON.stringify(row.turns), ".turns.json");
+  // Without See Invisible an invisible race is not drawn (mon-util.c update_mon). After play, so the ring's two game turns
+  // change no row's accounting; the check is made only while the hero is on the level and the race is in view.
+  const named = (s) => near(s, MAX_RANGE).some((c) => re.test(c.text ?? ""));
+  let ringed = "";
+  if (RACES[row.race].flags.has("INVISIBLE") && !row.hidden) {
+    const ring = async (key, line) => {
+      const from = t.messages.length;
+      await send(t, [key], (l) => (/^Die\? /.test(l) ? "n" : /which/i.test(l)
+        ? letters(t).find(([, , x]) => x.includes("See Invisible"))?.[1] ?? fail(`no ring at "${l}"`) : null), PLAY_KEYS);
+      if (t.level === home && !t.messages.slice(from).some((m) => line.test(m))) fail(`"${key}" did not move the ring: ${t.messages.slice(from).join(" | ")}`);
+    };
+    if (t.level !== home || !named(t)) ringed = "After play the hero was off the level or the race out of view, so the Ring of See Invisible stayed on.";
+    else {
+      await wizard(t);
+      const cells = near(t, MAX_RANGE).filter((c) => re.test(c.text ?? "")).map((c) => at(c.x, c.y));
+      await ring("t", /^You were wearing a Ring of See Invisible/);
+      if (t.level === home && (cells.some((k) => t.mirror.get(k)?.cell.category === "being") || named(t)))
+        fail(`without See Invisible it is still drawn or named: ${near(t, MAX_RANGE).filter((c) => re.test(c.text ?? "")).map((c) => c.text).join(", ") || "a being on its cell"}`);
+      if (t.level === home) await ring("w", /^You are wearing a Ring of See Invisible/);
+      ringed = t.level !== home ? "The hero would have died while the Ring of See Invisible was off, so that check stopped there."
+        : named(t) ? "After play, with the Ring of See Invisible taken off (a real command), no being is drawn on the cells it held and Look names it on no cell; worn again, Look names it again."
+        : "After play the Ring of See Invisible came off and on, but the race left the view in those turns, so its absence proves nothing.";
+    }
+  } // each played turn's lines, as credit() read them
   await quitNoSave(t);
   const revealed = row.hidden ? `After the reload a zero-time debug bolt that does no harm (BOLT_AWARE) at that cell reveals it: Look then names it `
     + `exactly "${row.name}", unhurt and not slowed, beside the hero${row.mimics ? ", after the engine's own \"… was really a monster!\" line" : ""}.` : "";
@@ -681,7 +706,16 @@ async function roster(row, base) {
       + "appears in a turn whose checks all held, which shows it fired, not what it did.";
   const templated = row.powers.filter((p) => [...account.observed, ...account.resisted].some(([n, , note]) => n === p.name && note?.startsWith(HELD)))
     .map((p) => p.template.proves);
-  return { effect: row.effect, proves: [row.proves, revealed, played, ...templated].filter(Boolean).join(" "), trail: row.trail, account };
+  return { effect: row.effect, proves: [row.proves, revealed, ringed, played, ...templated].filter(Boolean).join(" "), trail: row.trail, account };
+}
+
+/** Wizard mode on, once: a load leaves it off (player->wizard is not saved), and it makes a death ask "Die?" first. */
+async function wizard(s) {
+  if (s.wizard) return;
+  const from = s.messages.length;
+  await send(s, [CTRL_W]);
+  if (!s.messages.slice(from).includes("Wizard mode on.")) fail(`wizard mode did not come on: ${s.messages.slice(from).join(" | ")}`);
+  s.wizard = true;
 }
 
 // -more- prompts one turn may raise: a summoned crowd or a run of breaths prints many lines.
@@ -697,11 +731,7 @@ async function play(s, row) {
   let turn = 0, died = false, stop = null;
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
   const answer = (line) => (/^Die\? /.test(line) ? ((died = true), "n") : null);
-  if (!stop && watched.length) { // a load leaves wizard mode off (player->wizard is not saved)
-    const from = s.messages.length;
-    await send(s, [CTRL_W]);
-    if (!s.messages.slice(from).includes("Wizard mode on.")) fail(`wizard mode did not come on: ${s.messages.slice(from).join(" | ")}`);
-  }
+  if (!stop && watched.length) await wizard(s);
   while (!stop) {
     if (watched.every(done)) stop = turn ? `all seen at turn ${turn}` : "nothing to watch";
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
