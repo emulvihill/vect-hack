@@ -6,7 +6,7 @@
 //   node scripts/test/angband/watch-angband-scenarios.mjs --only "Monsters/kobold shaman" [--only …] [--pace 100]
 //     [--url http://localhost:5173/] [--record <dir>]   (--record: headless, one .webm; else headed if a display exists)
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 
@@ -36,47 +36,63 @@ const TURN = [ctrl("a"), { key: "a" }, { key: "," }]; // the test's play(): cure
 const REFUSED = /not a save this can load|is an? \w+ save; this is|^Could not |Left your current game alone|save menu failed/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
-/** Every file a row's outcome rests on: the driver's local imports, transitively (the rows file, the play harness, the src
- *  modules, the engine's JS), the engine's wasm and data, and the gamedata the driver parses. */
+/** The files the cache is judged against: the driver's relative imports, transitively (the rows file, the play harness, the
+ *  src modules, the engine's JS), the engine's wasm and data, and everything under the gamedata the driver parses. Bare
+ *  imports (node_modules) and the node version are not covered; a relative import that resolves nowhere is skipped. */
 function inputs() {
   const seen = new Set(), walk = (file) => {
     if (seen.has(file)) return;
     seen.add(file);
     for (const [, spec] of readFileSync(file, "utf8").matchAll(/(?:import|from)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) {
       const p = fileURLToPath(new URL(spec, pathToFileURL(file)));
-      walk(existsSync(p) ? p : `${p}.ts`);
+      const found = [p, `${p}.ts`].find((f) => statSync(f, { throwIfNoEntry: false })?.isFile());
+      if (found) walk(found);
     }
   };
   walk(DRIVER);
   const engine = fileURLToPath(new URL("../../../public/modules/angband/", import.meta.url));
   const data = fileURLToPath(new URL("../../../external/angband/lib/gamedata/", import.meta.url));
-  return [...seen, `${engine}angband.wasm`, `${engine}angband.data`, ...readdirSync(data).map((f) => data + f)];
+  return [...seen, `${engine}angband.wasm`, `${engine}angband.data`, ...readdirSync(data, { recursive: true }).map((f) => data + f)];
 }
 const mtime = (file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-let newest = null;
+let listed = null; // the list, not its mtimes: an input edited mid-run must make the next row cold
 
 /** The row's account: the turns' messages from its log, the powers credited per turn, the line and stop. Reused from
  *  .scenarios when its blob, log and account line are all newer than every input; otherwise the test runs with --save. */
 function testRow(row) {
   const kept = ["vhsave", "turns.json", "account.txt"].map((e) => scenario(row, e));
-  newest ??= Math.max(...inputs().map((f) => mtime(f) ?? Infinity));
-  const cached = Math.min(...kept.map((f) => mtime(f) ?? -Infinity)) > newest;
-  let line;
-  if (cached) line = readFileSync(kept[2], "utf8").trim();
-  else {
-    for (const f of kept.slice(1)) rmSync(f, { force: true }); // never a stale log or account
-    let out;
-    try {
-      out = execFileSync(process.execPath, [DRIVER, "--only", row, "--save"],
-        { encoding: "utf8", stdio: "pipe", timeout: DRIVER_MS, killSignal: "SIGKILL" });
-    } catch (e) {
-      return { error: e.code === "ETIMEDOUT" ? `the test ran past ${DRIVER_MS / 1000} s`
-        : e.signal ? `the test was killed by ${e.signal}`
-        : `the test failed: ${e.stdout?.split("\n").find((l) => l.startsWith(row)) ?? e.message}` };
-    }
-    line = out.split("\n").find((l) => l.startsWith("  observed: "))?.trim();
-    if (!line) return { error: "the test printed no observed: line" };
+  try {
+    listed ??= inputs();
+  } catch (e) {
+    return { error: `could not list the test's inputs: ${e.message}` };
   }
+  const newest = Math.max(...listed.map((f) => mtime(f) ?? Infinity));
+  if (Math.min(...kept.map((f) => mtime(f) ?? -Infinity)) > newest) {
+    let line = "";
+    try { line = readFileSync(kept[2], "utf8").trim(); } catch { /* gone since the stat: discarded below */ }
+    const acct = account(row, line);
+    if (!acct.error) return { ...acct, cached: true };
+    console.log(`${row}: cache discarded (${acct.error}), running the test`);
+  }
+  for (const f of kept) rmSync(f, { force: true }); // never a stale log or account
+  let out;
+  try {
+    out = execFileSync(process.execPath, [DRIVER, "--only", row, "--save"],
+      { encoding: "utf8", stdio: "pipe", timeout: DRIVER_MS, killSignal: "SIGKILL" });
+  } catch (e) {
+    return { error: e.code === "ETIMEDOUT" ? `the test ran past ${DRIVER_MS / 1000} s`
+      : e.signal ? `the test was killed by ${e.signal}`
+      : `the test failed: ${e.stdout?.split("\n").find((l) => l.startsWith(row)) ?? e.message}` };
+  }
+  const line = out.split("\n").find((l) => l.startsWith("  observed: "))?.trim();
+  if (!line) return { error: "the test printed no observed: line" };
+  const acct = account(row, line);
+  if (!acct.error) writeFileSync(kept[2], `${line}\n`); // last, so a whole cache is newer than the log it describes
+  return acct;
+}
+
+/** Parses the account line and reads the row's turn log beside it; an error says which part is wrong. */
+function account(row, line) {
   const m = line.match(/^observed: (.*?); not fired: .*; stop: ([^;]*); resisted: ([^;]*)$/);
   if (!m) return { error: `the test's account line did not parse: ${line}` };
   const powers = new Map();
@@ -90,8 +106,7 @@ function testRow(row) {
   }
   if (!Array.isArray(turns) || !turns.every(Array.isArray)) return { error: "the test's turn log is not an array of turns" };
   if (Math.max(0, ...powers.keys()) > turns.length) return { error: `the test credits powers past the ${turns.length} turns its log holds` };
-  if (!cached) writeFileSync(kept[2], `${line}\n`); // last, so a whole cache is newer than the log it describes
-  return { line, stop: m[2], powers, turns, cached };
+  return { line, stop: m[2], powers, turns };
 }
 
 // In the page: wraps the view as main.ts publishes it (always forwarding) to log messages and notices, mirror the TTY's top
