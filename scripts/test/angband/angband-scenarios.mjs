@@ -91,6 +91,10 @@ export const BLOW_EFFECTS = {
   LOSE_ALL: { evidence: ["weak", "clumsy", "sickly", "stupid", "naive"].map((w) => new RegExp(`^You feel very ${w}\\.$`)),
     effect: "The blow does its damage, then drains STR, DEX, CON, INT and WIS by one step each.",
     proves: "A drain line followed the race's own blow line: the handler ran, though one line does not show all five drains." },
+  // One line for every strength: phantom and shadow carry two on one TOUCH, so neither is credited there.
+  ...Object.fromEntries([10, 20, 40, 80].map((n) => [`EXP_${n}`, { evidence: [/^You feel your life draining away!$/],
+    effect: `The blow does its damage, then drains ${n}d6 experience and more from a hero without hold life.`,
+    proves: "'You feel your life draining away!' followed the race's own blow line: the experience drain ran." }])),
 };
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
