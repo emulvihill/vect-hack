@@ -123,8 +123,13 @@ export const BLOW_EFFECTS = {
     effect: "A landed blow over 23 damage sets off an earthquake of radius damage/12 on the monster: grids change, and the lit room loses its light.",
     proves: "The quake line followed the race's own blow line, and fewer cells are in view than at the turn's start: the quake put out the room's light." },
 };
-// Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
-export const FLAG_TEMPLATES = {};
+// Keyed by race flag: { evidence: [/^…$/] } credited by any line of the turn ("{name}" is the race's message name), or, for a
+// flag with no line of its own, { watch: { <comparing EXPECT key>: value } } judged each turn against the start of play; plus effect, proves.
+export const FLAG_TEMPLATES = {
+  // A breeder prints nothing (mon-move.c monster_turn_multiply); its clone lands awake beside it.
+  MULTIPLY: { watch: { more: "{name}" }, effect: "Each awake turn the breeder may clone itself into an empty grid next to it, using that turn.",
+    proves: "On some played turn Look names the race on more cells within six of the hero than at the start of play: it bred." },
+};
 
 // Per-tval use key (ui-game.c); the responder answers the item and direction prompts.
 export const USE = {

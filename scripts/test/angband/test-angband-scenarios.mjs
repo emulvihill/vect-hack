@@ -143,7 +143,8 @@ function powersOf(r) {
     name: `blow:${e}`, kind: "blow", effect: e, template: BLOW_EFFECTS[e], patterns: (BLOW_EFFECTS[e]?.evidence ?? []).map(named(r)),
     saves: (BLOW_EFFECTS[e]?.saved ?? []).map(named(r)), leads: BLOW_EFFECTS[e]?.leads, reason: BLOW_EFFECTS[e] ? null : "no evidence pattern yet" }));
   const flags = [...r.flags].filter((f) => FLAG_TEMPLATES[f]).map((f) => ({
-    name: `flag:${f}`, kind: "flag", template: FLAG_TEMPLATES[f], patterns: FLAG_TEMPLATES[f].evidence.map(named(r)), reason: null }));
+    name: `flag:${f}`, kind: "flag", template: FLAG_TEMPLATES[f], patterns: (FLAG_TEMPLATES[f].evidence ?? []).map(named(r)),
+    watch: FLAG_TEMPLATES[f].watch, reason: null }));
   return [...spells, ...blows, ...flags];
 }
 /** The race's blow lines (mon-blows.c display_blow_message_vs_player), each with the effects of the blows that print it. */
@@ -732,6 +733,7 @@ async function play(s, row) {
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
   const answer = (line) => (/^Die\? /.test(line) ? ((died = true), "n") : null);
   if (!stop && watched.length) await wizard(s);
+  const start = row.powers.some((p) => p.watch) ? snapshot(s, { messages: s.messages.length, effects: s.effects.length }) : null;
   while (!stop) {
     if (watched.every(done)) stop = turn ? `all seen at turn ${turn}` : "nothing to watch";
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
@@ -759,6 +761,12 @@ async function play(s, row) {
         judged.add(p.name);
         const note = away ? `template skipped: ${away}` : judge(s, row, p, before, mark, lines);
         notes.set(p.name, turn === seen.get(p.name) ? note : `${note} at its first hit, turn ${turn}`);
+      }
+      // A flag with no line of its own is watched: judged each clear turn against the start of play, seen the first turn it holds.
+      for (const p of row.powers.filter((q) => q.watch && !seen.has(q.name) && !away && !/Blind|Halluc/.test(status(s)))) {
+        const after = snapshot(s, mark);
+        if (Object.entries(p.watch).every(([k, v]) => EXPECT[k](typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v, after, start)))
+          seen.set(p.name, turn), judged.add(p.name), notes.set(p.name, HELD);
       }
       if (died) stop = `would have died at turn ${turn}`;
       else if (s.level !== level) stop = `left the level at turn ${turn}`;
@@ -937,10 +945,13 @@ function checkRoster() {
       if (table === "STRUCTURAL") continue;
       if (typeof t.effect !== "string" || typeof t.proves !== "string") fail(`${entry} needs an effect and a proves sentence`);
       const anchored = (res) => Array.isArray(res) && res.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source));
-      const fields = ["effect", "proves", "expect", "exempt", "failed", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"], ...table === "BLOW_EFFECTS" ? ["saved", "leads"] : []];
+      const fields = ["effect", "proves", "expect", "exempt", "failed", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"],
+        ...table === "BLOW_EFFECTS" ? ["saved", "leads"] : [], ...table === "FLAG_TEMPLATES" ? ["watch"] : []];
       for (const f of Object.keys(t)) if (!fields.includes(f)) fail(`${entry}: unknown field ${f}`);
       if ("leads" in t && typeof t.leads !== "boolean") fail(`${entry}: leads is true or false`);
-      if (table !== "SPELL_TEMPLATES" && !(t.evidence?.length && anchored(t.evidence))) fail(`${entry} needs evidence: one or more anchored patterns`);
+      if (table !== "SPELL_TEMPLATES" && !t.watch && !(t.evidence?.length && anchored(t.evidence))) fail(`${entry} needs evidence: one or more anchored patterns`);
+      if (t.watch && (t.evidence || !Object.keys(t.watch).length)) fail(`${entry}: a watch takes the place of evidence`);
+      for (const k of Object.keys(t.watch ?? {})) if (EXPECT[k]?.length !== 3) fail(`${entry}: watch key ${k} must compare with the start of play`);
       if ("saved" in t && !anchored(t.saved)) fail(`${entry}: saved is a list of anchored save lines`);
       if ("failed" in t && !anchored(t.failed)) fail(`${entry}: failed is a list of anchored failure lines`);
       for (const n of Object.keys(t.exempt ?? {})) if (!ROSTER.includes(MONSTERS + n)) fail(`${entry} exempts "${n}", no race`);
