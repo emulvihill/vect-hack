@@ -232,7 +232,8 @@ export class VectorView implements LarnHandler {
       // every command-boundary probe then rebuilds render targets repeatedly
       // and can leave the bloom chain saturated. Visibility hides the scene
       // without changing the renderer's drawing-buffer size.
-      this.canvas.style.visibility = this.overlayActive ? "hidden" : "";
+      // The overlay shows the prompt rows itself and may cover the strip.
+      this.canvas.style.visibility = this.$prompt.style.visibility = this.overlayActive ? "hidden" : "";
       // The panel lists timed effects only, so it is usually blank.
       const idle = this.tty.cells.slice(0, SIDEBAR_HEIGHT)
         .every((row) => row.slice(COL_SIDEBAR).every((c) => c.ch === " "));
