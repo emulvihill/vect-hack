@@ -64,7 +64,13 @@ export const SPELL_TEMPLATES = {
     proves: "On the turn TRAPS is first seen, Look names a cell within six as a depth-1 player trap, which only the spell can have added." },
 };
 // Keyed by blow effect: { evidence: [/^…$/], effect, proves, expect? }; credited only after the race's own blow line.
-export const BLOW_EFFECTS = {};
+export const BLOW_EFFECTS = {
+  // Element lines print before the race's own blow line (mon-blows.c melee_effect_elemental): they lead.
+  ...Object.fromEntries([["ACID", "covered in acid!"], ["ELEC", "struck by electricity!"], ["FIRE", "enveloped in flames!"], ["COLD", "covered with frost!"]]
+    .map(([e, line]) => [e, { evidence: [new RegExp(`^You are ${line.replace(".", "\\.")}$`)], leads: true,
+      effect: `The blow prints its element line, then deals the larger of its physical and its ${e.toLowerCase()} damage, which may destroy unworn items.`,
+      proves: "The engine's own element line for this blow came right before the race's blow line of a method carrying it, so the element handler ran." }])),
+};
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
 
