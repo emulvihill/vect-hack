@@ -26,7 +26,7 @@ if (ROWS.some((r) => !r.startsWith("Monsters/"))) usage("each --only row is Mons
 if (!(PACE >= 0)) usage(`--pace ${opts["--pace"]} is not a number of ms`);
 const DRIVER = fileURLToPath(new URL("./test-angband-scenarios.mjs", import.meta.url));
 const DRIVER_MS = 180_000; // about 7x the slowest monster row run alone, base build included (aether vortex, 24.4 s)
-const slug = (row) => row.toLowerCase().replace(/[^a-z]+/g, "-"); // the driver's keep()
+const slug = (row) => row.toLowerCase().replace(/[^a-z0-9]+/g, "-"); // the driver's keep()
 const scenario = (row, ext) => fileURLToPath(new URL(`../../../.scenarios/${slug(row)}.${ext}`, import.meta.url));
 const VIEWPORT = { width: 1280, height: 800 };
 const CHROMIUM_ARGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan"]; // the render gates'
