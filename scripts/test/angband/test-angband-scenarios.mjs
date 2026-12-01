@@ -4,8 +4,8 @@
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
 // it acts, and each of its powers is observed, not fired or not exercised (the totals count a failed row's as not reached).
-// --watch <ms> redraws the TTY and a status line at each command wait, then pauses, so a person can follow the rows of a
-// single run (--only, or the hand rows); with --sweep it is refused, since a sweep's rows play in child processes.
+// --watch <ms> redraws the TTY, its status row joined to ours, at each command wait whose text changed, then pauses, so a
+// person can follow the rows of a single run (--only, or the hand rows); refused with --sweep (rows play in child processes).
 import "fake-indexeddb/auto";
 import { fork } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -61,7 +61,7 @@ const RACES = gamedata("monster").split("\n\n").flatMap((b) => {
   return name ? [{ name, depth, power: Number(b.match(/^spell-power:(\d+)/m)?.[1] ?? depth),
     mimics: /^mimic:/m.test(b) ? b.match(/^glyph:(.*)$/m)?.[1] ?? base?.glyph : null,
     flags: new Set([...flagsOf(b), ...base?.flags ?? []].filter((f) => !off.includes(f))),
-    spells: flagsOf(b, "spells").filter(Boolean),
+    spells: [...new Set(flagsOf(b, "spells").filter(Boolean))],
     blows: [...b.matchAll(/^blow:([^:\n]*):?([^:\n]*)/gm)].map(([, method, effect]) => ({ method, effect: effect || "NONE" })),
     alt: Object.fromEntries([...b.matchAll(/^message-(vis|invis|miss):([^:\n]+):?(.*)$/gm)].map(([, v, spell, text]) => [`${spell}:${v}`, text])),
   }] : [];
@@ -129,7 +129,7 @@ const spellKey = (spell) => {
 };
 /** Every power of the race (each spell, each blow effect but HURT and NONE, each templated flag), its anchored patterns, or why none. */
 function powersOf(r) {
-  const spells = [...new Set(r.spells)].map((name) => {
+  const spells = r.spells.map((name) => {
     const t = textsOf(r, name);
     const patterns = [t.vis && fill(r, t.vis), t.miss && fill(r, t.miss),
       t.invis && UNSEEN[fill(r, t.invis, { seen: false, rx: false })].length === 1 && fill(r, t.invis, { seen: false })]
@@ -235,8 +235,10 @@ async function send(s, keys, answer = () => null, limit = 50) {
       s.parityChecks++;
       const bad = parity(s);
       if (bad.length) fail(`map parity at "${top(s)}": ${bad.length} cells, ${bad.slice(0, 5).join("; ")}`);
-      if (watch !== null && s.engine.grid.toText() !== s.shown) { // a wait that changed nothing is not redrawn
-        process.stdout.write(`\x1b[H\x1b[2J${(s.shown = s.engine.grid.toText())}\n${clock}\n`);
+      const screen = watch !== null && s.engine.grid.toText();
+      if (screen && screen !== s.shown) { // 24 lines, the message line on top: the engine's status row shares our status line
+        const rows = (s.shown = screen).split("\n");
+        process.stdout.write(`\x1b[H\x1b[2J${rows.slice(0, -1).join("\n")}\n${`${clock} | ${rows.at(-1).trim()}`.slice(0, COLS)}`);
         await new Promise((r) => setTimeout(r, watch));
       }
     }
@@ -696,6 +698,7 @@ async function play(s, row) {
       else if (s.level !== level) stop = `left the level at turn ${turn}`;
     }
   }
+  clock = row.kind;
   const account = { observed: [], notFired: [], notExercised: [], stop };
   for (const p of row.powers)
     if (seen.has(p.name)) account.observed.push([p.name, seen.get(p.name), notes.get(p.name)]);
@@ -977,7 +980,7 @@ if (only && !race && !(await listKinds(base)).includes(only)) fail(`no kind name
 const rows = (only ? [only] : ROWS.filter((r) => !r.sweep).map((r) => r.kind)).map(rowFor);
 for (const row of rows) {
   const r = { kind: row.kind, ...await attempt(row, base) };
-  console.log(said(r));
+  console.log(`${watch !== null ? "\n" : ""}${said(r)}`);
   if (r.error !== null) fail(`${row.kind}: ${r.error}`);
 }
 console.log(`OK: ${rows.length} Angband scenarios: the vector view matched the TTY at every command wait`);
