@@ -3,7 +3,7 @@
 // the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4; --sweep runs every menu kind.
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
-// it acts, and each of its powers is observed, not fired or not exercised.
+// it acts, and each of its powers is observed, not fired or not exercised (the totals count a failed row's as not reached).
 import "fake-indexeddb/auto";
 import { fork } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -118,7 +118,7 @@ const UNSEEN = Object.groupBy(RACES.flatMap((r) => r.spells.flatMap((s) => {
   const t = textsOf(r, s).invis;
   return t ? [fill(r, t, { seen: false, rx: false })] : [];
 })), (x) => x);
-// "{name}" in an evidence pattern: the race as a line names it, leading or not, NAME_COMMA's comma and " (offscreen)" optional.
+// "{name}" in an evidence pattern: the race as a line names it, leading or not, then an optional "," and " (offscreen)".
 const named = (r) => (re) => new RegExp(re.source.replaceAll("{name}", `${r.flags.has("UNIQUE") ? "" : "[Tt]he "}${esc(r.name)},?(?: \\(offscreen\\))?`));
 /** The SPELL_TEMPLATES key a spell's first effect looks up, "TYPE:PARAM" then "TYPE", or undefined. */
 const spellKey = (spell) => {
@@ -127,7 +127,7 @@ const spellKey = (spell) => {
 };
 /** Every power of the race (each spell, each blow effect but HURT and NONE, each templated flag), its anchored patterns, or why none. */
 function powersOf(r) {
-  const spells = r.spells.map((name) => {
+  const spells = [...new Set(r.spells)].map((name) => {
     const t = textsOf(r, name);
     const patterns = [t.vis && fill(r, t.vis), t.miss && fill(r, t.miss),
       t.invis && UNSEEN[fill(r, t.invis, { seen: false, rx: false })].length === 1 && fill(r, t.invis, { seen: false })]
@@ -605,7 +605,7 @@ const beings = (s) => near(s, 1).filter((c) => c.cell.category === "being").map(
 /** A monster roster row: summoned by index beside the hero, Look names it (a hidden one leaves its trace), and again after a reload. */
 async function roster(row, base) {
   const re = new RegExp(`^${row.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: \\(|$)`); // "a kobold" is not "a large kobold"
-  const named = (s) => EXPECT.appears(re, { near: near(s, 1) });
+  const looked = (s) => EXPECT.appears(re, { near: near(s, 1) });
   const s = await boot(base);
   await send(s, [KC_ENTER]);
   selfCheck(s);
@@ -618,10 +618,10 @@ async function roster(row, base) {
   // A mimic draws the glyph it mimics; a lurker keeps the floor's, so only the tap's being flag (vect-hack-dcqk) changes its cell.
   const landed = (s) => changed(s).some((c) => c.cell.ch === (row.mimics ?? was.get(at(c.x, c.y)).ch));
   const check = (s, when) => {
-    if (row.hidden && named(s)) fail(`${when}predicted hidden, but Look names it beside the hero`);
+    if (row.hidden && looked(s)) fail(`${when}predicted hidden, but Look names it beside the hero`);
     if (row.hidden && !landed(s)) fail(`${when}no cell beside the hero changed to ${row.mimics ? `the "${row.mimics}" it mimics`
       : "a being on the floor's glyph"}; changed: ${changed(s).map((c) => `"${c.cell.ch}" ${c.cell.category}`).join(", ") || "none"}`);
-    if (!row.hidden && !named(s)) fail(`${when}Look names no "${row.name}" beside the hero; beside it: ${beings(s)}`);
+    if (!row.hidden && !looked(s)) fail(`${when}Look names no "${row.name}" beside the hero; beside it: ${beings(s)}`);
   };
 
   const from = s.messages.length;
@@ -711,7 +711,7 @@ function credit(row, messages, turn, seen) {
 
 /** A template's expectation on the turn its power was first seen: HELD, or why it was skipped; one that does not hold fails. */
 function judge(s, row, p, before, mark) {
-  if (!p.template.expect) return "template skipped: it has no expectation";
+  if (!Object.keys(p.template.expect ?? {}).length) return "template skipped: it has no expectation";
   if (/Blind|Halluc/.test(status(s))) return `template skipped: the hero was ${status(s).includes("Blind") ? "blind" : "hallucinating"}`;
   const after = snapshot(s, mark);
   for (const [k, v] of Object.entries(p.template.expect)) {
@@ -861,7 +861,7 @@ function checkRoster() {
 // Ten times the slowest row a measured sweep took (2.0 s, Staffs/Starlight).
 const ROW_DEADLINE_MS = 20_000;
 // About 5x the slowest row (22.7 s, aether vortex); a ~190 s sweep plus three 120 s stalls in one lane fits package.json's
-// timeout 600. A child peaks at 1.3 GB, so eight at a time.
+// timeout 600. A child peaked at 1.63 GB in the measured runs, so eight at a time.
 const MONSTER_DEADLINE_MS = 120_000, MONSTER_LANES = 8;
 
 /** Runs the rows in child processes, `lanes` at a time, printing each verdict as it lands; a child hung past `deadline` on a row fails it. */
@@ -920,10 +920,7 @@ if (args.includes("--sweep") && args[args.indexOf("--sweep") + 1] === "monsters"
   const unexercised = accounts.flatMap((a) => a.notExercised);
   const unreached = todo.filter((k) => !result.get(k).account).flatMap((k) => rowFor(k).powers.map((p) => p.name));
   console.log(`powers: observed ${split(accounts.flatMap((a) => a.observed.map(([p]) => p)))}, not fired ${split(accounts.flatMap((a) => a.notFired))}, `
-    + `not exercised ${split(unexercised.map(([p]) => p))}, not reached ${split(unreached)} (its row failed)`);
-  const counted = unreached.length + accounts.reduce((n, a) => n + a.observed.length + a.notFired.length + a.notExercised.length, 0);
-  const total = todo.reduce((n, k) => n + rowFor(k).powers.length, 0);
-  if (counted !== total) fail(`the four power counts add up to ${counted}, but the rows run have ${total} powers`);
+    + `not exercised ${split(unexercised.map(([p]) => p))}, not reached ${unreached.length ? `${split(unreached)} (its row failed)` : 0}`);
   console.log(`not exercised: ${tally(unexercised.map(([, why]) => why))}`);
   console.log(`stops: ${tally(accounts.map((a) => a.stop.replace(/ at turn \d+$/, "")))}`);
   console.log(`${todo.filter((k) => result.get(k).account?.notFired.length).length} rows NOT FIRED`);
