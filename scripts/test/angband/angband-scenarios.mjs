@@ -34,18 +34,18 @@ export const SPELL_TEMPLATES = {
   BALL: { expect: { effects: 2 }, effect: "Casts a ball (BA_* or STORM) that travels the one grid to the hero and explodes on the hero's grid.",
     proves: "At least two effect events (the travel cell and the blast) arrive on the turn the ball's line first appears." },
   "BOLT:ARROW": { expect: { effects: 1 }, effect: "Fires or hurls a missile (SHOT, ARROW, BOLT, BOULDER); a hit projects a bolt to the hero, a miss draws nothing.",
-    proves: "At least one bolt effect event arrives on the turn the hit line first appears; a turn credited by the miss line is not judged." },
+    proves: "At least one bolt effect event arrives on the first turn with a hit line; a miss line shows it fired but drew nothing, so the row keeps playing for a hit and says if it only ever missed." },
   BOLT: { expect: { effects: 1 }, effect: "Casts a bolt of an element or a magic missile at the hero (hit 100).",
     proves: "At least one bolt effect event arrives on the turn the cast line first appears." },
   SHORT_BEAM: { expect: { effects: 1 }, effect: "Fires a beam of set length (BE_ELEC 5, BE_NETH 10 cells) from the caster through the hero.",
-    proves: "The beam's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
+    proves: "The beam runs from the caster toward the hero, and every one of its cells in the hero's view sends an effect event (the hero's own grid, if the beam reaches it, always is): at least one arrives on the turn its line first appears." },
   LASH: { expect: { effects: 1 }, effect: "Whips (2 cells) or spits (3 cells) a beam of its first blow's lash type through the hero.",
-    proves: "The lash's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
+    proves: "The lash runs from the caster toward the hero, and every one of its cells in the hero's view sends an effect event (the hero's own grid, if the lash reaches it, always is): at least one arrives on the turn its line first appears." },
   // A race that carries DARKNESS can unlight the room first, and a summon landing outside the hero's light is not drawn.
   SUMMON: { expect: { arrived: true }, exempt: Object.fromEntries(["drúadan mage", "necromancer", "drúadan druid", "dúnadan of Angmar",
     "mummified chieftain", "stiffbeard sorcerer", "Eöl, the Dark Elf", "elder vampire", "Akhorahil the Blind"]
     .map((n) => [n, "its own DARKNESS can leave the room unlit, so a summon landing outside the hero's light is not drawn"])), effect: "Places awake monsters of the spell's type on empty floor within 4 of the caster in its sight, or prints \"But nothing comes.\" when no eligible race exists at this depth.",
-    proves: "On the turn the summon line first appears, more beings are drawn within six of the hero than at its start, or the engine says \"But nothing comes.\"." },
+    proves: "On the turn the summon line first appears, the hero's map draws more beings than at its start, the turn's seen deaths counted back (it draws only monsters the hero can see, cave-map.c map_info), or the engine says \"But nothing comes.\"." },
   "TELEPORT:AWAY": { expect: { moved: true }, effect: "TELE_AWAY: teleports the hero about 100 grids (hit 100, no save).",
     proves: "The hero's map record is on another cell at the end of the turn the line first appears; the hero never moves otherwise." },
   TELEPORT_TO: { expect: { moved: true }, effect: "TELE_TO: moves the hero to a free grid next to the caster; it is never cast with the hero adjacent.",
@@ -64,14 +64,14 @@ export const SPELL_TEMPLATES = {
     proves: "On the turn WEAVE is first seen, Look names a cell within six \"web\", the web trap kind's own name, which none was before." },
   // The three player traps of depth 1 (trap.txt appear:1); the hero's search skill reveals each.
   "TOUCH:MAKE_TRAP": { expect: { look: /^(teleport rune|confusion gas trap|siren)$/ },
-    effect: "TRAPS: a radius-3 ball on the hero; each empty floor grid in it gets a random depth-1 trap with chance 1 in 4, revealed at once.",
+    effect: "TRAPS: a radius-3 ball on the hero; each empty floor grid in it gets a random depth-1 trap with chance 1 in 4, revealed at once if the hero's search skill (70 here) reaches its power (trap.c square_reveal_trap).",
     proves: "On the turn TRAPS is first seen, Look names a cell within six as a depth-1 player trap, which only the spell can have added." },
 };
 // Keyed by blow effect: { evidence: [/^…$/], effect, proves, expect? }; credited only after the race's own blow line.
 export const BLOW_EFFECTS = {
   // Element lines print before the race's own blow line (mon-blows.c melee_effect_elemental): they lead.
   ...Object.fromEntries([["ACID", "covered in acid!"], ["ELEC", "struck by electricity!"], ["FIRE", "enveloped in flames!"], ["COLD", "covered with frost!"]]
-    .map(([e, line]) => [e, { evidence: [new RegExp(`^You are ${line.replace(".", "\\.")}$`)], leads: true,
+    .map(([e, line]) => [e, { evidence: [new RegExp(`^You are ${line}$`)], leads: true,
       effect: `The blow prints its element line, then deals the larger of its physical and its ${e.toLowerCase()} damage, which may destroy unworn items.`,
       proves: "The engine's own element line for this blow came right before the race's blow line of a method carrying it, so the element handler ran." }])),
   POISON: { evidence: [/^You are poisoned!$/, /^You are more poisoned!$/],
@@ -84,7 +84,8 @@ export const BLOW_EFFECTS = {
   // Lands only past a saving throw of about 70%; "You resist the effects!" is not listed, so the row waits for a landing.
   PARALYZE: { evidence: [/^You are paralysed!$/], effect: "The blow does its damage, then, past the hero's saving throw, paralyses for 3 + 1d(level) turns.",
     proves: "'You are paralysed!' followed the race's own blow line: the paralysis landed." },
-  // A level-30 Warrior's BRAVERY_30 refuses fear, so only the save line can follow this blow on this hero.
+  // A level-30 Warrior's BRAVERY_30 refuses fear: on a failed save the engine prints the shared "You resist the effect!", which is
+  // deliberately not listed, so the blow's own save line is the only one that credits it.
   TERRIFY: { evidence: [/^You are terrified!$/, /^You are more scared!$/], saved: [/^You stand your ground!$/],
     effect: "The blow does its damage, then rolls the hero's saving throw ('You stand your ground!'), else tries fear, which this hero refuses.",
     proves: "A fear line, or the blow's own save line, followed the race's blow line: the terrify handler ran (resisted when the hero saved)." },
