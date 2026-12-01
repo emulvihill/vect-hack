@@ -5,25 +5,36 @@
 // run). Needs a dev server.
 //   node scripts/test/angband/watch-angband-scenarios.mjs --only "Monsters/kobold shaman" [--only …] [--pace 100]
 //     [--url http://localhost:5173/] [--record <dir>]   (--record: headless, one .webm; else headed if a display exists)
-import { execFileSync } from "node:child_process";
+// --random [n] instead of --only: "<hero> versus <race>" for races of monster.txt in shuffled order, n of them or until
+// interrupted (Ctrl-C ends cleanly, with a count); --record needs n.
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import { NOT_EXERCISED } from "./angband-scenarios.mjs";
 
-const USAGE = 'usage: watch-angband-scenarios.mjs --only "Monsters/<race>" [--only …] [--pace ms] [--url u] [--record dir]';
+const USAGE = 'usage: watch-angband-scenarios.mjs (--only "Monsters/<race>" [--only …] | --random [n]) [--pace ms] [--url u] [--record dir]';
 const usage = (why) => { console.error(`${why}\n${USAGE}`); process.exit(2); };
-const opts = { "--only": [], "--pace": "100", "--url": "http://localhost:5173/", "--record": null };
+const opts = { "--only": [], "--random": null, "--pace": "100", "--url": "http://localhost:5173/", "--record": null };
 for (let i = 2; i < process.argv.length; i += 2) {
   const [flag, value] = process.argv.slice(i, i + 2);
   if (!(flag in opts)) usage(`unknown argument ${flag}`);
+  if (flag === "--random") { // its count is optional
+    opts[flag] = /^\d+$/.test(value ?? "") ? Number(value) : (i--, Infinity);
+    continue;
+  }
   if (value === undefined || value.startsWith("--")) usage(`${flag} needs a value`);
   if (flag === "--only") opts[flag].push(value);
   else opts[flag] = value;
 }
-const ROWS = opts["--only"], PACE = Number(opts["--pace"]), URL_BASE = opts["--url"], RECORD = opts["--record"];
-if (!ROWS.length) usage("no --only row");
+const ROWS = opts["--only"], RANDOM = opts["--random"], PACE = Number(opts["--pace"]), URL_BASE = opts["--url"], RECORD = opts["--record"];
+if (RANDOM !== null && ROWS.length) usage("--random and --only together");
+if (RANDOM === null && !ROWS.length) usage("no --only row and no --random");
+if (RANDOM === 0) usage("--random 0 plays nothing");
+if (RANDOM === Infinity && RECORD) usage("--record with --random needs a count: one endless video is no use");
 if (ROWS.some((r) => !r.startsWith("Monsters/"))) usage("each --only row is Monsters/<race>");
 if (!(PACE >= 0)) usage(`--pace ${opts["--pace"]} is not a number of ms`);
+const TITLE_MS = 1500; // --random's title, held over the summoned race: time to read six or seven words
 const DRIVER = fileURLToPath(new URL("./test-angband-scenarios.mjs", import.meta.url));
 const DRIVER_MS = 180_000; // about 7x the slowest monster row run alone, base build included (aether vortex, 24.4 s)
 const slug = (row) => row.toLowerCase().replace(/[^a-z0-9]+/g, "-"); // the driver's keep()
@@ -56,11 +67,12 @@ function inputs() {
 }
 const mtime = (file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs;
 let listed = null; // the list, not its mtimes: an input edited mid-run must make the next row cold
+let child = null; // the running test, killed on SIGINT/SIGTERM
 
 /** The row's account: the turns' messages from its log, its prelude keys, the powers credited per turn, the line and stop.
  *  Reused from .scenarios when its blob, log, prelude and account line are all newer than every input; otherwise the test
  *  runs with --save. */
-function testRow(row) {
+async function testRow(row) {
   const kept = ["vhsave", "turns.json", "prelude.json", "account.txt"].map((e) => scenario(row, e));
   try {
     listed ??= inputs();
@@ -76,14 +88,13 @@ function testRow(row) {
     console.log(`${row}: cache discarded (${acct.error}), running the test`);
   }
   for (const f of kept) rmSync(f, { force: true }); // never a stale log or account
-  let out;
-  try {
-    out = execFileSync(process.execPath, [DRIVER, "--only", row, "--save"],
-      { encoding: "utf8", stdio: "pipe", timeout: DRIVER_MS, killSignal: "SIGKILL" });
-  } catch (e) {
-    return { error: e.code === "ETIMEDOUT" ? `the test ran past ${DRIVER_MS / 1000} s`
-      : e.signal ? `the test was killed by ${e.signal}`
-      : `the test failed: ${e.stdout?.split("\n").find((l) => l.startsWith(row)) ?? e.message}` };
+  const { e, out } = await new Promise((resolve) => {
+    child = execFile(process.execPath, [DRIVER, "--only", row, "--save"], { timeout: DRIVER_MS, killSignal: "SIGKILL" },
+      (e, out) => { child = null; resolve({ e, out }); });
+  });
+  if (e) { // killed is the timeout's own kill
+    return { error: e.killed ? `the test ran past ${DRIVER_MS / 1000} s` : e.signal ? `the test was killed by ${e.signal}`
+      : `the test failed: ${out.split("\n").find((l) => l.startsWith(row)) ?? e.message}` };
   }
   const line = out.split("\n").find((l) => l.startsWith("  observed: "))?.trim();
   if (!line) return { error: "the test printed no observed: line" };
@@ -122,7 +133,10 @@ function account(row, line) {
   if (!Array.isArray(codes) || !codes.every(Number.isInteger)) return { error: "the test's prelude is not an array of key codes" };
   const prelude = codes.map(keyFor), bad = codes.find((_, i) => !prelude[i]);
   if (bad !== undefined) return { error: `prelude key ${bad} has no keyboard form` };
-  return { line, stop: m[2], powers, turns, prelude };
+  // The hero's full name, from the savefile's own description record (save.c wr_description: "<name>, L50 …" or "<name>, dead").
+  const hero = new TextDecoder().decode(readFileSync(scenario(row, "vhsave"))).match(/description\0[^]*?([^\0]{1,32}), (?:L\d+ |dead )/)?.[1];
+  if (!hero) return { error: "the saved game names no hero" };
+  return { line, stop: m[2], powers, turns, prelude, hero };
 }
 
 // In the page: wraps the view as main.ts publishes it (always forwarding) to log messages and notices, mirror the TTY's top
@@ -184,6 +198,16 @@ const OBSERVE = () => {
     el.textContent = text;
     el.style.color = bad ? "#ff6060" : "#e0e0e0";
   };
+  w.title = (text) => {
+    let el = document.getElementById("watch-title");
+    if (!el) {
+      el = Object.assign(document.createElement("div"), { id: "watch-title" });
+      el.style.cssText = "position:fixed;top:30%;left:0;right:0;z-index:99;text-align:center;font:bold 44px/1.3 monospace;"
+        + "color:#e0e0e0;text-shadow:0 0 12px #000,0 0 4px #000;pointer-events:none";
+      document.body.append(el);
+    }
+    el.textContent = text;
+  };
 };
 
 /** Imports the row's blob through F4 and waits for the engine to say it loaded; returns null, or why not. */
@@ -205,12 +229,14 @@ async function load(page, row) {
   return /^Loaded/.test(said) ? null : `the import failed: ${said}`;
 }
 
+const titleOf = (row, acct) => `${acct.hero} versus ${row.slice("Monsters/".length)}`;
+
 /** Plays the test's turns; returns null, or why the replay diverged. */
 async function watch(page, row, acct) {
-  const race = row.slice("Monsters/".length), want = acct.turns, fired = [];
+  const want = acct.turns, fired = [], title = titleOf(row, acct);
   let turn = 0, latest = "", why = null;
   const failure = () => why && `${turn ? `replay diverged at turn ${turn}` : "the replay could not start"}: ${why}`;
-  const caption = () => page.evaluate(([t, b]) => window.__watch.caption(t, b), [[`${race}   turn ${turn}/${want.length}   (test: ${acct.stop})`,
+  const caption = () => page.evaluate(([t, b]) => window.__watch.caption(t, b), [[title, `turn ${turn}/${want.length}   (test: ${acct.stop})`,
     ...fired, latest && `> ${latest}`, failure()].filter(Boolean).join("\n"), Boolean(why)]).catch(() => {}); // a page mid-reload has none
   const send = (keys, prelude = false) => page.evaluate(([k, p]) => window.__watch.send(k, p), [keys, prelude]);
   const thrown = () => pageErrors[0] && `the page threw: ${pageErrors[0]}`;
@@ -225,6 +251,11 @@ async function watch(page, row, acct) {
   }
   why ??= thrown();
   await caption();
+  if (!why && RANDOM) { // over the summoned race, before its first turn
+    await page.evaluate((t) => window.__watch.title(t), title);
+    await sleep(TITLE_MS);
+    await page.evaluate(() => window.__watch.title(""));
+  }
   while (!why && turn < want.length) {
     const t0 = Date.now();
     turn++;
@@ -244,13 +275,30 @@ async function watch(page, row, acct) {
   return failure();
 }
 
+/** --only's rows, or --random's: the races of monster.txt the sweep runs, shuffled, re-shuffled when spent, never one twice running. */
+function* picks() {
+  if (RANDOM === null) return yield* ROWS;
+  const races = [...readFileSync(new URL("../../../external/angband/lib/gamedata/monster.txt", import.meta.url), "utf8")
+    .matchAll(/^name:(.*)$/gm)].map((m) => `Monsters/${m[1]}`).filter((r) => !NOT_EXERCISED[r]);
+  let last = null;
+  for (let left = RANDOM; ;) {
+    const deck = races.map((r) => [Math.random(), r]).sort((a, b) => a[0] - b[0]).map(([, r]) => r);
+    if (deck[0] === last) deck.push(deck.shift());
+    for (const r of deck) {
+      if (left-- <= 0) return;
+      yield (last = r);
+    }
+  }
+}
+
 await fetch(URL_BASE).catch(() => {
   console.error(`no dev server at ${URL_BASE}: run npm run dev, or pass --url`);
   process.exit(1);
 });
 const headless = Boolean(RECORD) || !(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 if (RECORD) mkdirSync(RECORD, { recursive: true });
-const browser = await chromium.launch({ headless, args: CHROMIUM_ARGS });
+// The signals are ours (finish() below), so Playwright's own handlers cannot close the browser under a running row.
+const browser = await chromium.launch({ headless, args: CHROMIUM_ARGS, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
 const context = await browser.newContext({ viewport: VIEWPORT, ...RECORD && { recordVideo: { dir: RECORD, size: VIEWPORT } } });
 const page = await context.newPage();
 const opened = Date.now();
@@ -260,26 +308,40 @@ page.on("pageerror", (e) => { console.error(`page error: ${e.message}`); pageErr
 let picked = null;
 page.on("filechooser", (c) => c.setFiles(picked?.file ?? []).catch((e) => { if (picked) picked.error = e.message.split("\n")[0]; }));
 page.on("dialog", (d) => d.accept().catch(() => {})); // the import's confirm
+const shown = [], matched = [];
+let stopping = false;
+/** Ends the run, on its own or on a signal: the test child killed, the video kept, the browser closed, one line of count. */
+async function finish(signal) {
+  if (stopping) return;
+  stopping = true;
+  child?.kill("SIGKILL");
+  const video = page.video();
+  await context.close().catch(() => {});
+  if (video) {
+    const file = `${RECORD}/${RANDOM === null ? shown.map((r) => slug(r.slice("Monsters/".length))).join("_") : `random-${Date.now()}`}.webm`;
+    await video.saveAs(file);
+    await video.delete();
+    console.log(`video: ${file}`);
+  }
+  await browser.close().catch(() => {});
+  console.log(`${signal ? `${signal}: ` : ""}played ${shown.length}, ${matched.length} matched`);
+  process.exit(shown.length === matched.length ? 0 : 1);
+}
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => void finish(signal));
 await page.addInitScript(OBSERVE);
 await page.goto(`${URL_BASE}?game=angband`);
 console.log(`backend ${await page.waitForFunction(() => window.__watch.parked && window.__angbandView.renderer?.backend, null, { timeout: 60_000 })
   .then((h) => h.jsonValue())}, ${headless ? "headless" : "headed"}, pace ${PACE} ms`);
-let failed = 0;
-for (const row of ROWS) {
-  const acct = testRow(row);
+for (const row of picks()) {
+  const acct = await testRow(row);
+  if (stopping) break; // a signal mid-row: the row is not counted
+  if (RANDOM !== null && acct.hero) console.log(titleOf(row, acct));
   console.log(`${row}: ${acct.line ?? acct.error}${acct.cached ? " (cached)" : ""}${RECORD ? ` (video at ${((Date.now() - opened) / 1000).toFixed(1)} s)` : ""}`);
   pageErrors = [];
   const why = acct.error ?? await watch(page, row, acct).catch((e) => `the replay broke: ${e.message.split("\n")[0]}`);
+  if (stopping) break;
   console.log(`  ${why ?? `replay matched the test's ${acct.turns.flat().length} lines over ${acct.turns.length} turns`}`);
-  if (why) failed++;
+  shown.push(row);
+  if (!why) matched.push(row);
 }
-const video = page.video();
-await context.close();
-if (video) {
-  const file = `${RECORD}/${ROWS.map((r) => slug(r.slice("Monsters/".length))).join("_")}.webm`;
-  await video.saveAs(file);
-  await video.delete();
-  console.log(`video: ${file}`);
-}
-await browser.close();
-process.exit(failed ? 1 : 0);
+await finish();
