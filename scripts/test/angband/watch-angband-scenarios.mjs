@@ -12,13 +12,14 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync }
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { NOT_EXERCISED } from "./angband-scenarios.mjs";
+import { mapKey } from "../../../src/modules/angband/keys.ts";
 
 const USAGE = 'usage: watch-angband-scenarios.mjs (--only "Monsters/<race>" [--only …] | --random [n]) [--pace ms] [--url u] [--record dir]';
 const usage = (why) => { console.error(`${why}\n${USAGE}`); process.exit(2); };
 const opts = { "--only": [], "--random": null, "--pace": "100", "--url": "http://localhost:5173/", "--record": null };
 for (let i = 2; i < process.argv.length; i += 2) {
   const [flag, value] = process.argv.slice(i, i + 2);
-  if (!(flag in opts)) usage(`unknown argument ${flag}`);
+  if (!Object.hasOwn(opts, flag)) usage(`unknown argument ${flag}`);
   if (flag === "--random") { // its count is optional
     opts[flag] = /^\d+$/.test(value ?? "") ? Number(value) : (i--, Infinity);
     continue;
@@ -102,11 +103,17 @@ async function testRow(row) {
   return acct;
 }
 
-const SPECIAL = { 0x80: "ArrowDown", 0x81: "ArrowLeft", 0x82: "ArrowRight", 0x83: "ArrowUp", 0x94: "Home", 0x95: "PageUp",
-  0x96: "End", 0x97: "PageDown", 0x98: "Insert", 0x9c: "Enter", 0x9d: "Tab", 0x9e: "Delete", 0x9f: "Backspace", 0xe000: "Escape" };
-/** The keydown keys.ts's mapKey turns into Angband keycode `code` (KTRL folds a control code to its letter), or null. */
-const keyFor = (code) => (SPECIAL[code] ? { key: SPECIAL[code] } : code < 0x20 ? ctrl(String.fromCharCode(code + 0x40).toLowerCase())
-  : code < 0x7f ? { key: String.fromCharCode(code) } : null);
+// Each Angband keycode with the keydown the client's own mapKey turns into it: printable keys, the named keys mapKey knows (keys.ts
+// does not export their table, only their names are here), and Ctrl with @..._ (its KTRL fold).
+const KEYS = new Map();
+for (const e of [...Array.from({ length: 0x5f }, (_, i) => ({ key: String.fromCharCode(0x20 + i) })),
+  ...["ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp", "Home", "PageUp", "End", "PageDown", "Insert", "Enter", "Tab", "Delete",
+    "Backspace", "Escape"].map((key) => ({ key })),
+  ...Array.from({ length: 0x20 }, (_, i) => ctrl(String.fromCharCode(0x40 + i).toLowerCase()))]) {
+  const k = mapKey(e);
+  if (k && !k.mods && !KEYS.has(k.code)) KEYS.set(k.code, e);
+}
+const keyFor = (code) => KEYS.get(code) ?? null;
 
 /** Parses the account line and reads the row's turn log beside it; an error says which part is wrong. */
 function account(row, line) {
@@ -297,8 +304,9 @@ function* picks() {
     .matchAll(/^name:(.*)$/gm)].map((m) => `Monsters/${m[1]}`).filter((r) => !NOT_EXERCISED[r]);
   let last = null;
   for (let left = RANDOM; ;) {
-    const deck = races.map((r) => [Math.random(), r]).sort((a, b) => a[0] - b[0]).map(([, r]) => r);
-    if (deck[0] === last) deck.push(deck.shift());
+    let deck; // redrawn, not rotated: a rotation would always deal the last race last
+    do deck = races.map((r) => [Math.random(), r]).sort((a, b) => a[0] - b[0]).map(([, r]) => r);
+    while (races.length > 1 && deck[0] === last);
     for (const r of deck) {
       if (left-- <= 0) return;
       yield (last = r);
@@ -306,61 +314,69 @@ function* picks() {
   }
 }
 
+const shown = [], matched = [], empty = [];
+let browser = null, launching = null, context = null, page = null, finishing = null, stopping = false, opened;
+let pageErrors = [], picked = null;
+/** Ends the run once, however it ends (done, a throw, a signal): the test child killed, a recording kept, the browser closed,
+ *  one line of count. A second caller awaits the same run. */
+const finish = (signal, error) => (finishing ??= (async () => {
+  stopping = true;
+  child?.kill("SIGKILL");
+  if (error) console.error(`the run broke: ${error.message.split("\n")[0]}`);
+  browser ??= await launching?.catch(() => null); // a signal mid-launch waits for the browser, so it can be closed
+  const video = page?.video();
+  await context?.close().catch(() => {});
+  if (video) {
+    const names = RANDOM === null ? shown.map((r) => slug(r.slice("Monsters/".length))).join("_") : "";
+    const file = `${RECORD}/${names || `${RANDOM === null ? "watch" : "random"}-${Date.now()}`}.webm`;
+    await video.saveAs(file).then(() => console.log(`video: ${file}`), (e) => console.error(`the video was not kept: ${e.message}`));
+    await video.delete().catch(() => {});
+  }
+  await browser?.close().catch(() => {});
+  const failed = shown.length - matched.length - empty.length;
+  console.log(`${signal ? `${signal}: ` : ""}played ${shown.length}, ${matched.length} matched, ${empty.length} nothing to compare, ${failed} failed`);
+  process.exit(failed || error ? 1 : 0);
+})());
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => (finishing ? process.exit(130) : void finish(signal))); // a second one: at once
+
 await fetch(URL_BASE).catch(() => {
   console.error(`no dev server at ${URL_BASE}: run npm run dev, or pass --url`);
   process.exit(1);
 });
 const headless = Boolean(RECORD) || !(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 if (RECORD) mkdirSync(RECORD, { recursive: true });
-// The signals are ours (finish() below), so Playwright's own handlers cannot close the browser under a running row.
-const browser = await chromium.launch({ headless, args: CHROMIUM_ARGS, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
-const context = await browser.newContext({ viewport: VIEWPORT, ...RECORD && { recordVideo: { dir: RECORD, size: VIEWPORT } } });
-const page = await context.newPage();
-const opened = Date.now();
-let pageErrors = [];
-page.on("pageerror", (e) => { console.error(`page error: ${e.message}`); pageErrors.push(e.message); });
-// Registered once, up front: adding the listener turns interception on asynchronously, and a picker opened before then is lost.
-let picked = null;
-page.on("filechooser", (c) => c.setFiles(picked?.file ?? []).catch((e) => { if (picked) picked.error = e.message.split("\n")[0]; }));
-page.on("dialog", (d) => d.accept().catch(() => {})); // the import's confirm
-const shown = [], matched = [], empty = [];
-let stopping = false;
-/** Ends the run, on its own or on a signal: the test child killed, the video kept, the browser closed, one line of count. */
-async function finish(signal) {
-  if (stopping) return;
-  stopping = true;
-  child?.kill("SIGKILL");
-  const video = page.video();
-  await context.close().catch(() => {});
-  if (video) {
-    const file = `${RECORD}/${RANDOM === null ? shown.map((r) => slug(r.slice("Monsters/".length))).join("_") : `random-${Date.now()}`}.webm`;
-    await video.saveAs(file);
-    await video.delete();
-    console.log(`video: ${file}`);
+let error = null;
+try {
+  // The signals are ours (finish() above), so Playwright's own handlers cannot close the browser under a running row.
+  browser = await (launching = chromium.launch({ headless, args: CHROMIUM_ARGS, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
+  context = await browser.newContext({ viewport: VIEWPORT, ...RECORD && { recordVideo: { dir: RECORD, size: VIEWPORT } } });
+  page = await context.newPage();
+  opened = Date.now();
+  page.on("pageerror", (e) => { console.error(`page error: ${e.message}`); pageErrors.push(e.message); });
+  // Registered once, up front: adding the listener turns interception on asynchronously, and a picker opened before then is lost.
+  page.on("filechooser", (c) => c.setFiles(picked?.file ?? []).catch((e) => { if (picked) picked.error = e.message.split("\n")[0]; }));
+  page.on("dialog", (d) => d.accept().catch(() => {})); // the import's confirm
+  await page.addInitScript(OBSERVE);
+  await page.goto(`${URL_BASE}?game=angband`);
+  console.log(`backend ${await page.waitForFunction(() => window.__watch.parked && window.__angbandView.renderer?.backend, null, { timeout: 60_000 })
+    .then((h) => h.jsonValue())}, ${headless ? "headless" : "headed"}, pace ${PACE} ms`);
+  for (const row of picks()) {
+    const acct = await testRow(row);
+    if (stopping) break; // a signal mid-row: the row is not counted
+    if (RANDOM !== null && acct.hero) console.log(titleOf(row, acct));
+    console.log(`${row}: ${acct.line ?? acct.error}${acct.cached ? " (cached)" : ""}${RECORD ? ` (video at ${((Date.now() - opened) / 1000).toFixed(1)} s)` : ""}`);
+    pageErrors = [];
+    const { why, compared } = acct.error ? { why: acct.error } : await watch(page, row, acct)
+      .catch((e) => ({ why: `the replay broke: ${e.message.split("\n")[0]}` }));
+    if (stopping) break;
+    const lines = (n, what) => `${n} line${n === 1 ? "" : "s"} ${what}`, n = acct.turns?.length;
+    console.log(`  ${why ?? (!compared ? "nothing to compare: the test played no turn"
+      : `replay matched the test's ${lines(acct.preludeLines.length, "before turn 1")}${n ? ` and ${lines(acct.turns.flat().length, `over ${n} turns`)}` : "; the test played no turn"}`)}`);
+    shown.push(row);
+    if (!why) (compared ? matched : empty).push(row);
   }
-  await browser.close().catch(() => {});
-  const failed = shown.length - matched.length - empty.length;
-  console.log(`${signal ? `${signal}: ` : ""}played ${shown.length}, ${matched.length} matched, ${empty.length} nothing to compare, ${failed} failed`);
-  process.exit(failed ? 1 : 0);
+} catch (e) {
+  error = stopping ? null : e; // once stopping, a throw is the teardown's
+} finally {
+  await finish(null, error);
 }
-for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => void finish(signal));
-await page.addInitScript(OBSERVE);
-await page.goto(`${URL_BASE}?game=angband`);
-console.log(`backend ${await page.waitForFunction(() => window.__watch.parked && window.__angbandView.renderer?.backend, null, { timeout: 60_000 })
-  .then((h) => h.jsonValue())}, ${headless ? "headless" : "headed"}, pace ${PACE} ms`);
-for (const row of picks()) {
-  const acct = await testRow(row);
-  if (stopping) break; // a signal mid-row: the row is not counted
-  if (RANDOM !== null && acct.hero) console.log(titleOf(row, acct));
-  console.log(`${row}: ${acct.line ?? acct.error}${acct.cached ? " (cached)" : ""}${RECORD ? ` (video at ${((Date.now() - opened) / 1000).toFixed(1)} s)` : ""}`);
-  pageErrors = [];
-  const { why, compared } = acct.error ? { why: acct.error } : await watch(page, row, acct)
-    .catch((e) => ({ why: `the replay broke: ${e.message.split("\n")[0]}` }));
-  if (stopping) break;
-  const lines = (n, what) => `${n} line${n === 1 ? "" : "s"} ${what}`, n = acct.turns?.length;
-  console.log(`  ${why ?? (!compared ? "nothing to compare: the test played no turn"
-    : `replay matched the test's ${lines(acct.preludeLines.length, "before turn 1")}${n ? ` and ${lines(acct.turns.flat().length, `over ${n} turns`)}` : "; the test played no turn"}`)}`);
-  shown.push(row);
-  if (!why) (compared ? matched : empty).push(row);
-}
-await finish();
