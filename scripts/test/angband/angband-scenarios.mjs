@@ -114,6 +114,9 @@ export const BLOW_EFFECTS = {
   BLACK_BREATH: { evidence: [/^You are overcome by the Black Breath\.$/],
     effect: "The blow does its damage, then with chance 1 in 5 starts the Black Breath for damage/10 turns (unresistable).",
     proves: "The Black Breath line followed the race's own blow line: the timer went from off to on." },
+  SHATTER: { evidence: [/^The ground shakes! The ceiling caves in!$/], expect: { darkened: true },
+    effect: "A landed blow over 23 damage sets off an earthquake of radius damage/12 on the monster: grids change, and the lit room loses its light.",
+    proves: "The quake line followed the race's own blow line, and fewer cells are in view than at the turn's start: the quake put out the room's light." },
 };
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
