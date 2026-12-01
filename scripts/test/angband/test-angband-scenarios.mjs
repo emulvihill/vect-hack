@@ -128,18 +128,19 @@ const spellKey = (spell) => {
   return [e.slice(0, 2).join(":"), e[0]].find((k) => SPELL_TEMPLATES[k]);
 };
 /** Every power of the race (each spell, each blow effect but HURT and NONE, each templated flag), its anchored patterns, or why none. */
+// A shape-changed monster's later lines carry the shape's name, so they credit no power of the race (mon-util.c).
 function powersOf(r) {
   const spells = r.spells.map((name) => {
     const t = textsOf(r, name);
     const patterns = [t.vis && fill(r, t.vis), t.miss && fill(r, t.miss),
       t.invis && UNSEEN[fill(r, t.invis, { seen: false, rx: false })].length === 1 && fill(r, t.invis, { seen: false })]
       .filter(Boolean).map((x) => new RegExp(`^${x}$`));
-    return { name, kind: "spell", texts: t, patterns, template: SPELL_TEMPLATES[spellKey(name)],
+    return { name, kind: "spell", texts: t, patterns, miss: t.miss && new RegExp(`^${fill(r, t.miss)}$`), template: SPELL_TEMPLATES[spellKey(name)],
       reason: STRUCTURAL[name] ?? (patterns.length ? null : "no line of its own: silent, or only a nameless one others print") };
   });
   const blows = [...new Set(r.blows.map((b) => b.effect))].filter((e) => e !== "HURT" && e !== "NONE").map((e) => ({
     name: `blow:${e}`, kind: "blow", effect: e, template: BLOW_EFFECTS[e], patterns: (BLOW_EFFECTS[e]?.evidence ?? []).map(named(r)),
-    reason: BLOW_EFFECTS[e] ? null : "no evidence pattern yet" }));
+    saves: (BLOW_EFFECTS[e]?.saved ?? []).map(named(r)), leads: BLOW_EFFECTS[e]?.leads, reason: BLOW_EFFECTS[e] ? null : "no evidence pattern yet" }));
   const flags = [...r.flags].filter((f) => FLAG_TEMPLATES[f]).map((f) => ({
     name: `flag:${f}`, kind: "flag", template: FLAG_TEMPLATES[f], patterns: FLAG_TEMPLATES[f].evidence.map(named(r)), reason: null }));
   return [...spells, ...blows, ...flags];
@@ -350,6 +351,7 @@ function snapshot(s, since) {
 }
 
 // Each holds(value, snapshot, before); a row whose before already holds is refused.
+const drawn = (x) => x.near.filter((c) => c.cell.category === "being").length;
 const EXPECT = {
   appears: (re, s) => s.near.some((c) => c.d === 1 && c.cell.category === "being" && re.test(c.text ?? "")),
   look: (re, s) => s.near.some((c) => re.test(c.text ?? "")),
@@ -363,6 +365,8 @@ const EXPECT = {
   mined: (_, s, b) => [...b.terrain].some(([k, c]) => c === "wall" && s.terrain.get(k) === "floor"),
   moved: (_, s, b) => s.hero.x !== b.hero.x || s.hero.y !== b.hero.y,
   message: (re, s) => s.messages.some((m) => re.test(m)),
+  // More beings drawn within six than at the turn's start, or the engine's own line for a summon that found no race.
+  arrived: (_, s, b) => drawn(s) > drawn(b) || s.messages.includes("But nothing comes."),
 };
 const NAMED = ["hurt", "gone", "more"];
 const READS_WITH = ["appears", "look", ...NAMED];
@@ -667,7 +671,7 @@ const HELD = "template held";
 
 /** The hero stands still, cured each turn (Ctrl-A a takes no game time), until every watched power is seen, the level changes, or TURNS. */
 async function play(s, row) {
-  const seen = new Map(), notes = new Map(), level = s.level, watched = row.powers.filter((p) => !p.reason);
+  const seen = new Map(), notes = new Map(), saved = new Set(), level = s.level, watched = row.powers.filter((p) => !p.reason);
   const lies = row.hidden && row.mimics; // a camouflaged mimic skips its turns (mon-move.c monster_is_mimicking)
   let turn = 0, died = false, stop = lies ? "camouflaged: no turn played" : null;
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
@@ -693,38 +697,51 @@ async function play(s, row) {
       if (s.parityChecks === checks) fail(`map parity never ran in turn ${turn}`);
       row.trail = (row.trail ?? 0) + checkFrames(s.frames, { effects: s.effects.length - mark.effects });
       s.frames = null;
-      for (const p of credit(row, s.messages.slice(mark.messages), turn, seen)) if (p.template) notes.set(p.name, judge(s, row, p, before, mark));
+      // A turn that ends in town shows another level, so it judges nothing.
+      const away = died ? "the hero would have died" : s.level !== level ? "the hero left the level" : null;
+      for (const { p, line, save } of credit(row, s.messages.slice(mark.messages), turn, seen)) {
+        if (save) saved.add(p.name);
+        if (p.template) notes.set(p.name, away ? `template skipped: ${away}` : p.miss?.test(line) ? "template skipped: the spell missed"
+          : judge(s, row, p, before, mark));
+      }
       if (died) stop = `would have died at turn ${turn}`;
       else if (s.level !== level) stop = `left the level at turn ${turn}`;
     }
   }
   clock = row.kind;
-  const account = { observed: [], notFired: [], notExercised: [], stop };
+  const account = { observed: [], notFired: [], notExercised: [], stop, resisted: [] };
   for (const p of row.powers)
-    if (seen.has(p.name)) account.observed.push([p.name, seen.get(p.name), notes.get(p.name)]);
+    if (seen.has(p.name)) account[saved.has(p.name) ? "resisted" : "observed"].push([p.name, seen.get(p.name), notes.get(p.name)]);
     else if (lies || p.reason) account.notExercised.push([p.name, lies ? "camouflaged until revealed" : p.reason]);
     else account.notFired.push(p.name);
   return account;
 }
 
-/** Credits the turn's lines in order: a spell by its own line; a blow effect only after the race's line for a blow carrying it, before any other action line. */
+/**
+ * Credits the turn's lines in order: a spell by its own line; a blow effect by an evidence (or, resisted, a save) line after the
+ * race's blow line for a blow carrying it, before any other action line; a leading effect's line is held for that blow line.
+ */
 function credit(row, messages, turn, seen) {
-  const hits = [];
-  let carried = null;
+  const hits = [], take = (p, line, save) => !seen.has(p.name) && (seen.set(p.name, turn), hits.push({ p, line, save }));
+  let carried = null, held = [];
   for (const m of messages) {
     const spell = row.powers.find((p) => p.kind === "spell" && p.patterns.some((re) => re.test(m)));
     const blow = row.blowLines.find((b) => b.re.test(m));
-    if (spell || blow || ACTION.test(m)) carried = blow?.effects ?? null;
-    // A line two of the carried effects' (or flags') patterns match credits neither.
-    const fits = row.powers.filter((p) => (p.kind === "flag" || carried?.has(p.effect)) && p.patterns.some((re) => re.test(m)));
-    const p = spell ?? (fits.length === 1 ? fits[0] : null);
-    if (p && !seen.has(p.name)) seen.set(p.name, turn), hits.push(p);
+    if (blow) for (const [p, line, save] of held) if (blow.effects.has(p.effect)) take(p, line, save);
+    if (spell || blow || ACTION.test(m)) (carried = blow?.effects ?? null), (held = []);
+    // A line two candidates' patterns match credits neither.
+    const fits = row.powers.flatMap((p) => (p.kind === "flag" || p.leads || carried?.has(p.effect) ? [[p, m, false], [p, m, true]] : [])
+      .filter(([q, , save]) => (save ? q.saves : q.patterns)?.some((re) => re.test(m))));
+    if (spell) take(spell, m, false);
+    else if (fits.length === 1) fits[0][0].leads ? held.push(fits[0]) : take(...fits[0]);
   }
   return hits;
 }
 
 /** A template's expectation on the turn its power was first seen: HELD, or why it was skipped; one that does not hold fails. */
 function judge(s, row, p, before, mark) {
+  const exempt = p.template.exempt?.[row.kind.slice(MONSTERS.length)];
+  if (exempt) return `template skipped: ${exempt}`;
   if (!Object.keys(p.template.expect ?? {}).length) return "template skipped: it has no expectation";
   if (/Blind|Halluc/.test(status(s))) return `template skipped: the hero was ${status(s).includes("Blind") ? "blind" : "hallucinating"}`;
   const after = snapshot(s, mark);
@@ -812,9 +829,10 @@ const trailed = (r) => (r.trail ? `the beam trail at ${r.trail} cells` : null);
 const verdict = (r) => (r.error !== null ? `FAIL ${r.error}${trailed(r) ? `; also ${trailed(r)}` : ""}`
   : r.account?.notFired.length ? `NOT FIRED: ${r.account.notFired.join(", ")}${trailed(r) ? `; also ${trailed(r)}` : ""}`
   : trailed(r) ? `BEAM TRAIL: ${trailed(r)}; every other check held` : "ok");
-const accounted = (a) => `observed: ${a.observed.map(([p, turn, note]) => `${p}@${turn}${note ? ` (${note})` : ""}`).join(", ") || "none"}; `
+const listed = (ps) => ps.map(([p, turn, note]) => `${p}@${turn}${note ? ` (${note})` : ""}`).join(", ") || "none";
+const accounted = (a) => `observed: ${listed(a.observed)}; `
   + `not fired: ${a.notFired.join(", ") || "none"}; not exercised: ${Object.entries(Object.groupBy(a.notExercised, ([, why]) => why))
-    .map(([why, ps]) => `${ps.map(([p]) => p).join(", ")} (${why})`).join(", ") || "none"}; stop: ${a.stop}`;
+    .map(([why, ps]) => `${ps.map(([p]) => p).join(", ")} (${why})`).join(", ") || "none"}; stop: ${a.stop}; resisted: ${listed(a.resisted)}`;
 
 if (args.includes("--child")) {
   const { base, kinds } = await new Promise((resolve) => process.once("message", resolve));
@@ -857,8 +875,10 @@ function checkRoster() {
       if (!looked[table].includes(k) || table === "BLOW_EFFECTS" && /^(HURT|NONE)$/.test(k)) fail(`${entry}: no race run looks it up`);
       if (table === "STRUCTURAL") continue;
       if (typeof t.effect !== "string" || typeof t.proves !== "string") fail(`${entry} needs an effect and a proves sentence`);
-      if (table !== "SPELL_TEMPLATES" && !(t.evidence?.length && t.evidence.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source))))
-        fail(`${entry} needs evidence: one or more anchored patterns`);
+      const anchored = (res) => res.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source));
+      if (table !== "SPELL_TEMPLATES" && !(t.evidence?.length && anchored(t.evidence))) fail(`${entry} needs evidence: one or more anchored patterns`);
+      if (t.saved && !(table === "BLOW_EFFECTS" && anchored(t.saved))) fail(`${entry}: saved is anchored save lines, for a blow effect`);
+      for (const n of Object.keys(t.exempt ?? {})) if (!ROSTER.includes(MONSTERS + n)) fail(`${entry} exempts "${n}", no race`);
       for (const key of Object.keys(t.expect ?? {})) if (!EXPECT[key]) fail(`${entry}: no expectation ${key}`);
     }
   for (const r of RACES) {
@@ -934,7 +954,8 @@ if (args.includes("--sweep") && args[args.indexOf("--sweep") + 1] === "monsters"
   const tally = (xs) => Object.entries(Object.groupBy(xs, (x) => x)).map(([x, v]) => `${x} ${v.length}`).join(", ");
   const unexercised = accounts.flatMap((a) => a.notExercised);
   const unreached = todo.filter((k) => !result.get(k).account).flatMap((k) => rowFor(k).powers.map((p) => p.name));
-  console.log(`powers: observed ${split(accounts.flatMap((a) => a.observed.map(([p]) => p)))}, not fired ${split(accounts.flatMap((a) => a.notFired))}, `
+  console.log(`powers: observed ${split(accounts.flatMap((a) => a.observed.map(([p]) => p)))}, resisted ${split(accounts.flatMap((a) => a.resisted.map(([p]) => p)))}, `
+    + `not fired ${split(accounts.flatMap((a) => a.notFired))}, `
     + `not exercised ${split(unexercised.map(([p]) => p))}, not reached ${unreached.length ? `${split(unreached)} (its row failed)` : 0}`);
   console.log(`not exercised: ${tally(unexercised.map(([, why]) => why))}`);
   console.log(`stops: ${tally(accounts.map((a) => a.stop.replace(/ at turn \d+$/, "")))}`);
