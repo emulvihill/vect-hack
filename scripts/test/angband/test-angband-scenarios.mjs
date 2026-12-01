@@ -742,11 +742,12 @@ async function play(s, row) {
       turn++;
       clock = `${row.kind}: turn ${turn} of ${TURNS}`;
       const mark = { messages: s.messages.length, effects: s.effects.length };
+      await send(s, [CTRL_A, "a"], answer, PLAY_KEYS); // the cure takes no game time; before is of the cured view
       const before = row.powers.some((p) => p.template && !judged.has(p.name)) ? snapshot(s, mark) : null;
       s.frames = [];
-      s.fxSeen = mark.effects;
+      s.fxSeen = s.effects.length;
       const checks = s.parityChecks;
-      await send(s, [CTRL_A, "a", ","], answer, PLAY_KEYS);
+      await send(s, [","], answer, PLAY_KEYS);
       if (s.quit) fail(`the engine quit at turn ${turn}: ${JSON.stringify(s.quit)}`);
       if (s.parityChecks === checks) fail(`map parity never ran in turn ${turn}`);
       row.trail = (row.trail ?? 0) + checkFrames(s.frames, { effects: s.effects.length - mark.effects });
@@ -760,6 +761,8 @@ async function play(s, row) {
         const lines = hits.filter((h) => h.p === p).map((h) => h.line);
         if (!p.template || judged.has(p.name) || (!away && p.miss && lines.every((l) => p.miss.test(l)))) continue;
         judged.add(p.name);
+        // A cured template is judged from the view after a zero-time cure (the view is recomputed at that command wait).
+        if (!away && p.template.cured && /Blind/.test(status(s))) await send(s, [CTRL_A, "a"], answer, PLAY_KEYS);
         const note = away ? `template skipped: ${away}` : judge(s, row, p, before, mark, lines);
         notes.set(p.name, turn === seen.get(p.name) ? note : `${note} at its first hit, turn ${turn}`);
       }
@@ -947,10 +950,10 @@ function checkRoster() {
       if (table === "STRUCTURAL") continue;
       if (typeof t.effect !== "string" || typeof t.proves !== "string") fail(`${entry} needs an effect and a proves sentence`);
       const anchored = (res) => Array.isArray(res) && res.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source));
-      const fields = ["effect", "proves", "expect", "exempt", "failed", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"],
+      const fields = ["effect", "proves", "expect", "exempt", "failed", "cured", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"],
         ...table === "BLOW_EFFECTS" ? ["saved", "leads"] : [], ...table === "FLAG_TEMPLATES" ? ["watch"] : []];
       for (const f of Object.keys(t)) if (!fields.includes(f)) fail(`${entry}: unknown field ${f}`);
-      if ("leads" in t && typeof t.leads !== "boolean") fail(`${entry}: leads is true or false`);
+      for (const f of ["leads", "cured"]) if (f in t && typeof t[f] !== "boolean") fail(`${entry}: ${f} is true or false`);
       if (table !== "SPELL_TEMPLATES" && !t.watch && !(t.evidence?.length && anchored(t.evidence))) fail(`${entry} needs evidence: one or more anchored patterns`);
       if (t.watch && (t.evidence || !Object.keys(t.watch).length)) fail(`${entry}: a watch takes the place of evidence`);
       for (const k of Object.keys(t.watch ?? {})) if (EXPECT[k]?.length !== 3) fail(`${entry}: watch key ${k} must compare with the start of play`);
