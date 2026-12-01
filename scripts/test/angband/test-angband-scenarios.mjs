@@ -637,7 +637,8 @@ async function roster(row, base) {
     return w && (w.ch !== c.cell.ch || w.category !== c.cell.category);
   });
   // A mimic draws the glyph it mimics; a lurker keeps the floor's, so only the tap's being flag (vect-hack-dcqk) changes its cell.
-  const landed = (s) => changed(s).some((c) => c.cell.ch === (row.mimics ?? was.get(at(c.x, c.y)).ch));
+  const trace = (s) => changed(s).find((c) => c.cell.ch === (row.mimics ?? was.get(at(c.x, c.y)).ch));
+  const landed = (s) => !!trace(s);
   const check = (s, when) => {
     if (row.hidden && looked(s)) fail(`${when}predicted hidden, but Look names it beside the hero`);
     if (row.hidden && !landed(s)) fail(`${when}no cell beside the hero changed to ${row.mimics ? `the "${row.mimics}" it mimics`
@@ -659,17 +660,28 @@ async function roster(row, base) {
   const t = await boot(blob);
   await send(t, [KC_ENTER]);
   check(t, "after the reload ");
+  if (row.hidden) {
+    // A zero-game-time debug bolt (BOLT_AWARE, no damage) at the changed cell reveals it (project-mon.c), with no monster turn.
+    const c = trace(t), from = t.messages.length;
+    await send(t, [CTRL_A, "E", "BOLT_AWARE", KC_ENTER, "0", KC_ENTER, "MON_SLOW", KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER],
+      (line) => (/^Direction/.test(line) ? DIR[`${c.x - t.hero.x},${c.y - t.hero.y}`] : null));
+    const text = near(t, 1).find((n) => re.test(n.text ?? ""))?.text ?? fail(`the reveal left Look naming no "${row.name}" beside the hero; beside it: ${beings(t)}`);
+    if (!/\(unhurt\b/.test(text) || /slowed/.test(text)) fail(`the reveal touched it: Look says "${text}"`);
+    if (row.mimics && !t.messages.slice(from).some((m) => /^The .+ was really a monster!$/.test(m)))
+      fail(`a mimic's reveal printed no "was really a monster" line: ${t.messages.slice(from).join(" | ")}`);
+  }
   const account = await play(t, row);
   keep(row, JSON.stringify(row.turns), ".turns.json"); // each played turn's lines, as credit() read them
   await quitNoSave(t);
-  const played = row.hidden && row.mimics ? "No turn is played: a mimic lies in wait while camouflaged."
-    : account.stop === "nothing to watch" ? "No power has a line to watch, so no turn is played."
+  const revealed = row.hidden ? `After the reload a zero-time debug bolt that does no harm (BOLT_AWARE) at that cell reveals it: Look then names it `
+    + `exactly "${row.name}", unhurt and not slowed, beside the hero${row.mimics ? ", after the engine's own \"… was really a monster!\" line" : ""}.` : "";
+  const played = account.stop === "nothing to watch" ? "No power has a line to watch, so no turn is played."
     : `Then the hero stands still, cured each turn, for up to ${TURNS} turns (a turn is one stand-still command; a paralysed hero `
       + "lets several game turns pass inside one): a power is observed when the engine's own line for it, from a monster of this race, "
       + "appears in a turn whose checks all held, which shows it fired, not what it did.";
   const templated = row.powers.filter((p) => [...account.observed, ...account.resisted].some(([n, , note]) => n === p.name && note?.startsWith(HELD)))
     .map((p) => p.template.proves);
-  return { effect: row.effect, proves: [row.proves, played, ...templated].join(" "), trail: row.trail, account };
+  return { effect: row.effect, proves: [row.proves, revealed, played, ...templated].filter(Boolean).join(" "), trail: row.trail, account };
 }
 
 // -more- prompts one turn may raise: a summoned crowd or a run of breaths prints many lines.
@@ -682,8 +694,7 @@ async function play(s, row) {
   // A templated missile that has only missed drew nothing yet: the row keeps playing for its first hit.
   const done = (p) => seen.has(p.name) && !(p.template && p.miss && !judged.has(p.name));
   row.turns = [];
-  const lies = row.hidden && row.mimics; // a camouflaged mimic skips its turns (mon-move.c monster_is_mimicking)
-  let turn = 0, died = false, stop = lies ? "camouflaged: no turn played" : null;
+  let turn = 0, died = false, stop = null;
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
   const answer = (line) => (/^Die\? /.test(line) ? ((died = true), "n") : null);
   if (!stop && watched.length) { // a load leaves wizard mode off (player->wizard is not saved)
@@ -728,7 +739,7 @@ async function play(s, row) {
   const account = { observed: [], notFired: [], notExercised: [], stop, resisted: [] };
   for (const p of row.powers)
     if (seen.has(p.name)) account[saved.has(p.name) ? "resisted" : "observed"].push([p.name, seen.get(p.name), notes.get(p.name)]);
-    else if (lies || p.reason) account.notExercised.push([p.name, lies ? "camouflaged until revealed" : p.reason]);
+    else if (p.reason) account.notExercised.push([p.name, p.reason]);
     else account.notFired.push(p.name);
   return account;
 }
