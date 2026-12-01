@@ -43,6 +43,12 @@ export const SPELL_TEMPLATES = {
     proves: "The lash's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
   SUMMON: { expect: { arrived: true }, effect: "Places awake monsters of the spell's type on empty floor within 4 of the caster in its sight, or prints \"But nothing comes.\" when no eligible race exists at this depth.",
     proves: "On the turn the summon line first appears, more beings are drawn within six of the hero than at its start, or the engine says \"But nothing comes.\"." },
+  "TELEPORT:AWAY": { expect: { moved: true }, effect: "TELE_AWAY: teleports the hero about 100 grids (hit 100, no save).",
+    proves: "The hero's map record is on another cell at the end of the turn the line first appears; the hero never moves otherwise." },
+  TELEPORT_TO: { expect: { moved: true }, effect: "TELE_TO: moves the hero to a free grid next to the caster; it is never cast with the hero adjacent.",
+    proves: "The hero's map record is on another cell at the end of the turn the line first appears." },
+  // TELE_SELF_TO moves the caster, not the hero; this entry keeps it from TELEPORT_TO's moved.
+  "TELEPORT_TO:SELF": { effect: "TELE_SELF_TO: the caster jumps to a free grid within two of the hero.", proves: "Nothing beyond its line: no key says where the caster landed." },
 };
 // Keyed by blow effect: { evidence: [/^…$/], effect, proves, expect? }; credited only after the race's own blow line.
 export const BLOW_EFFECTS = {};
