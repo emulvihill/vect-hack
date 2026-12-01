@@ -281,10 +281,7 @@ function panel(s, lax) {
   const g = s.engine.grid.cells, hero = heroOf(s), found = [];
   for (let y = ROW_MAP; y <= MAP_BOTTOM; y++)
     for (let x = COL_MAP; x <= MAP_RIGHT; x++) if (g[y][x].ch === "@") found.push({ x: x - hero.x, y: y - hero.y });
-  // While the hero is on the cell of the level the last origin was taken on, the panel cannot have scrolled: keep it when
-  // hallucinating (ui-map.c hallucinatory_monster may draw "@", r_info[0]) or mid-command (lax), where a breath may cover the
-  // hero's "@". Mid-command after a move, the TTY may lag the record: an "@" where the last origin put the hero's old cell is
-  // stale; an "@" at the last origin keeps it; one other "@", not hallucinating, is a scroll; else the last origin stays.
+  // Hero on the origin's cell: no scroll; mid-command, skip a stale "@" and take a lone other one as a scroll.
   const last = s.panel?.level === s.level ? s.panel : null;
   const kept = last?.from === at(hero.x, hero.y);
   if (kept && (lax || hallucinating(s))) return last;
@@ -292,7 +289,8 @@ function panel(s, lax) {
   let one = found.length === 1 ? found[0] : null;
   if (lax && last) {
     const stale = is(last.x + last.from % 256 - hero.x, last.y + (last.from >> 8) - hero.y), live = found.filter((o) => !stale(o));
-    one = found.find(is(last.x, last.y)) ?? (live.length === 1 && !hallucinating(s) ? live[0] : last);
+    one = found.find(is(last.x, last.y)) ?? (live.length === 1 && !hallucinating(s) ? live[0] : null);
+    if (!one) return last; // not re-derived, so its cell stays
   }
   if (found.length > 1 && !one) fail(`two @ on the TTY map:\n${s.engine.grid.toText()}`);
   if (one) return (s.panel = { x: one.x, y: one.y, from: at(hero.x, hero.y), level: s.level });
@@ -384,9 +382,7 @@ const EXPECT = {
   mined: (_, s, b) => [...b.terrain].some(([k, c]) => c === "wall" && s.terrain.get(k) === "floor"),
   moved: (_, s, b) => s.hero.x !== b.hero.x || s.hero.y !== b.hero.y,
   message: (re, s) => s.messages.some((m) => re.test(m)),
-  // The engine's line when nothing was summoned, or a being on a grid a summon could land on (judge() sets b.landing), or one
-  // step off it (it arrives awake), that is not what stood there at the turn's start (a being may vacate a grid before the
-  // cast), of a race drawn on more cells within three of those grids than at the start: so not one that walked there, nor the caster.
+  // "But nothing comes.", or a Look name new to a landing grid or one step off, on more cells within 3 of them than before.
   arrived: (_, s, b) => s.messages.includes("But nothing comes.") || [...around(b.landing, 1)].some((k) => {
     const name = s.names.get(k), local = around(b.landing, 3), count = (x) => [...local].filter((j) => x.names.get(j) === name).length;
     return name !== undefined && name !== b.names.get(k) && count(s) > count(b);
@@ -883,17 +879,14 @@ function judge(s, row, p, before, mark, lines, sight) {
   const after = snapshot(s, mark);
   // A comparison of two views from two cells compares two places (a teleport, a quake's throw).
   if (["darkened", "arrived"].some((k) => k in p.template.expect) && EXPECT.moved(null, after, before)) return "template skipped: the hero moved during the turn";
-  // A summon lands on an empty floor grid in its caster's sight at the least distance d (1 to 4) that has one (mon-summon.c
-  // summon_specific), measured from the caster's turn-start cell: a monster casts in place of moving (mon-move.c monster_turn).
-  // It is drawn only where the hero sees (cave-map.c map_info): darkness, or a summoned race's own (cave-view.c), hides it. So
-  // every grid out to the least d whose empty floor grids in view outnumber the other beings within d + 2 of the caster (which
-  // could take them first) must be in view at the turn's start and end; all but the caster's own are where it is looked for.
+  // Summons land within 4 of the caster's turn-start cell, nearest first (mon-summon.c; it casts instead of moving, mon-move.c).
   if ("arrived" in p.template.expect) {
     const casters = before.near.filter((c) => row.look.test(c.text ?? ""));
     if (!casters.length) return "template skipped: Look named no caster within six of the hero at the turn's start";
     before.landing = new Set();
     for (const c of casters) {
       const crowd = (d) => [...before.names.keys()].filter((k) => k !== at(c.x, c.y) && distance(c, k) <= d + 2).length;
+      // A floor grid with an undetected trap is no landing grid for the engine, so d can be one short of its distance.
       const empty = (d) => landing(before, c, d).filter((k) => before.category.get(k) === "floor" && before.view.has(k)).length;
       const d = [1, 2, 3, 4].find((n) => empty(n) > crowd(n)) ?? 4, grids = landing(before, c, d);
       if (grids.some((k) => !before.view.has(k) || !after.view.has(k)))
@@ -917,7 +910,7 @@ function distance(a, b) {
 }
 
 const STEPS = Object.keys(DIR).map((d) => d.split(",").map(Number));
-/** Grids of the level within r of (x, y) reached past no known wall or closed door: a superset of those in its line of sight. */
+// Grids within r reached past no known wall or closed door; this can pass a diagonal los() cannot (cave-view.c).
 function landing(snap, { x, y }, r) {
   const out = (g) => g.x < 0 || g.y < 0 || g.x >= snap.size.width || g.y >= snap.size.height || distance(g, { x, y }) > r;
   const reached = new Set([at(x, y)]), todo = [{ x, y }];
