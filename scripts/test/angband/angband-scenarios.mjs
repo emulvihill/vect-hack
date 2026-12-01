@@ -128,6 +128,14 @@ export const BLOW_EFFECTS = {
   SHATTER: { evidence: [/^The ground shakes! The ceiling caves in!$/], expect: { darkened: true },
     effect: "A landed blow over 23 damage sets off an earthquake of radius damage/12 on the monster: grids change, and the lit room loses its light.",
     proves: "The quake line followed the race's own blow line, and fewer cells are in view than at the turn's start, from the same cell: the quake put out the room's light." },
+  // Three of the hero's eight eligible slots hold a plus, so at first about 3 in 8 landings print (effect-handler-general.c).
+  DISENCHANT: { evidence: [/^Your .+ \([a-z]\) (?:was|were) disenchanted!$/],
+    effect: "The blow does its damage, then picks a worn slot other than a ring, amulet or light at random; if the item there has a positive plus, a weapon or bow loses a point of to-hit and to-dam, anything else a point of to-ac (sometimes two above +5), and the line is printed.",
+    proves: "The engine's line that a worn item was disenchanted followed the race's own blow line: the blow landed on an item with a plus." },
+  // The one wand holds 14 charges: once the row's landings have drained it, later ones print nothing.
+  DRAIN_CHARGES: { evidence: [/^Energy drains from your pack!$/],
+    effect: "The blow does its damage, then tries 10 random slots of the 23-slot pack; a charged wand or staff found loses rlev / (its level + 2) + 1 charges, the line is printed, and the monster heals rlev hp per charge, up to its maximum.",
+    proves: "'Energy drains from your pack!' followed the race's own blow line: the blow landed and drained the carried wand." },
 };
 // Keyed by race flag: { evidence: [/^…$/] } credited by any line of the turn ("{name}" is the race's message name), or, for a
 // flag with no line of its own, { watch: { <comparing EXPECT key>: value } } judged each turn against the start of play ("{name}" is
