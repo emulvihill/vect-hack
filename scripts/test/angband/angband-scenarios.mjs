@@ -107,6 +107,13 @@ export const BLOW_EFFECTS = {
     proves: "The eaten line followed the race's own blow line: the blow ate a pack item." },
   EAT_LIGHT: { evidence: [/^Your light dims\.$/], effect: "Drains 250 + 1d250 turns of fuel from the wielded torch.",
     proves: "'Your light dims.' followed the race's own blow line: the torch lost fuel." },
+  HALLU: { evidence: [/^You feel drugged!$/, /^You feel more drugged!$/],
+    effect: "The blow does its damage, then raises the hero's hallucination by 3 + 1d(level/2) turns (no chaos resistance here).",
+    proves: "The drugged line followed the race's own blow line: the hallucination timer started, or rose on a second blow in the turn." },
+  // 1 in 5 per landed blow, and silent while it lasts: the cure does not clear it.
+  BLACK_BREATH: { evidence: [/^You are overcome by the Black Breath\.$/],
+    effect: "The blow does its damage, then with chance 1 in 5 starts the Black Breath for damage/10 turns (unresistable).",
+    proves: "The Black Breath line followed the race's own blow line: the timer went from off to on." },
 };
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
