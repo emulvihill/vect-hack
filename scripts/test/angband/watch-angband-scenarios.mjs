@@ -57,10 +57,11 @@ function inputs() {
 const mtime = (file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs;
 let listed = null; // the list, not its mtimes: an input edited mid-run must make the next row cold
 
-/** The row's account: the turns' messages from its log, the powers credited per turn, the line and stop. Reused from
- *  .scenarios when its blob, log and account line are all newer than every input; otherwise the test runs with --save. */
+/** The row's account: the turns' messages from its log, its prelude keys, the powers credited per turn, the line and stop.
+ *  Reused from .scenarios when its blob, log, prelude and account line are all newer than every input; otherwise the test
+ *  runs with --save. */
 function testRow(row) {
-  const kept = ["vhsave", "turns.json", "account.txt"].map((e) => scenario(row, e));
+  const kept = ["vhsave", "turns.json", "prelude.json", "account.txt"].map((e) => scenario(row, e));
   try {
     listed ??= inputs();
   } catch (e) {
@@ -69,7 +70,7 @@ function testRow(row) {
   const newest = Math.max(...listed.map((f) => mtime(f) ?? Infinity));
   if (Math.min(...kept.map((f) => mtime(f) ?? -Infinity)) > newest) {
     let line = "";
-    try { line = readFileSync(kept[2], "utf8").trim(); } catch { /* gone since the stat: discarded below */ }
+    try { line = readFileSync(kept[3], "utf8").trim(); } catch { /* gone since the stat: discarded below */ }
     const acct = account(row, line);
     if (!acct.error) return { ...acct, cached: true };
     console.log(`${row}: cache discarded (${acct.error}), running the test`);
@@ -87,9 +88,15 @@ function testRow(row) {
   const line = out.split("\n").find((l) => l.startsWith("  observed: "))?.trim();
   if (!line) return { error: "the test printed no observed: line" };
   const acct = account(row, line);
-  if (!acct.error) writeFileSync(kept[2], `${line}\n`); // last, so a whole cache is newer than the log it describes
+  if (!acct.error) writeFileSync(kept[3], `${line}\n`); // last, so a whole cache is newer than the files it describes
   return acct;
 }
+
+const SPECIAL = { 0x80: "ArrowDown", 0x81: "ArrowLeft", 0x82: "ArrowRight", 0x83: "ArrowUp", 0x94: "Home", 0x95: "PageUp",
+  0x96: "End", 0x97: "PageDown", 0x98: "Insert", 0x9c: "Enter", 0x9d: "Tab", 0x9e: "Delete", 0x9f: "Backspace", 0xe000: "Escape" };
+/** The keydown keys.ts's mapKey turns into Angband keycode `code` (KTRL folds a control code to its letter), or null. */
+const keyFor = (code) => (SPECIAL[code] ? { key: SPECIAL[code] } : code < 0x20 ? ctrl(String.fromCharCode(code + 0x40).toLowerCase())
+  : code < 0x7f ? { key: String.fromCharCode(code) } : null);
 
 /** Parses the account line and reads the row's turn log beside it; an error says which part is wrong. */
 function account(row, line) {
@@ -106,7 +113,16 @@ function account(row, line) {
   }
   if (!Array.isArray(turns) || !turns.every(Array.isArray)) return { error: "the test's turn log is not an array of turns" };
   if (Math.max(0, ...powers.keys()) > turns.length) return { error: `the test credits powers past the ${turns.length} turns its log holds` };
-  return { line, stop: m[2], powers, turns };
+  let codes;
+  try {
+    codes = JSON.parse(readFileSync(scenario(row, "prelude.json"), "utf8"));
+  } catch (e) {
+    return { error: `no prelude from the test: ${e.message}` };
+  }
+  if (!Array.isArray(codes) || !codes.every(Number.isInteger)) return { error: "the test's prelude is not an array of key codes" };
+  const prelude = codes.map(keyFor), bad = codes.find((_, i) => !prelude[i]);
+  if (bad !== undefined) return { error: `prelude key ${bad} has no keyboard form` };
+  return { line, stop: m[2], powers, turns, prelude };
 }
 
 // In the page: wraps the view as main.ts publishes it (always forwarding) to log messages and notices, mirror the TTY's top
@@ -141,18 +157,21 @@ const OBSERVE = () => {
     w.parked = w.onPark = null;
     (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
   };
-  w.send = async (queue) => {
-    const from = w.messages.length, done = (r) => ({ messages: w.messages.slice(from), ...r });
+  // prelude: the queue is the test's recorded answers, so it answers every prompt and nothing else may.
+  w.send = async (queue, prelude = false) => {
+    const from = w.messages.length, keyed = [], done = (r) => ({ messages: w.messages.slice(from), keyed, ...r });
+    const stuck = (why) => done({ stuck: queue.length && prelude ? `${why}, with ${queue.length} recorded prelude keys left` : why });
     for (let n = 0; n < 1000; n++) {
-      if (!await parked()) return done({ stuck: "no key wait for 30 s" });
+      if (!await parked()) return stuck("no key wait for 30 s");
       const line = w.top.join("").trim();
       if (line.includes("-more-")) press({ key: "Enter" });
-      else if (queue.length) press(queue.shift());
+      else if (queue.length) keyed.push(w.messages.length - from), press(queue.shift()); // where each key's lines start
       else if (w.parked.cmd) return done({});
+      else if (prelude) return done({ stuck: `the prelude ran out at "${line}"` });
       else if (/^Die\? /.test(line)) press({ key: "n" }); // wizard mode cheats death
       else return done({ stuck: `no answer for "${line}"` });
     }
-    return done({ stuck: "1000 keys in one turn" });
+    return stuck("1000 keys in one turn");
   };
   w.caption = (text, bad) => {
     let el = document.getElementById("watch-caption");
@@ -193,13 +212,17 @@ async function watch(page, row, acct) {
   const failure = () => why && `${turn ? `replay diverged at turn ${turn}` : "the replay could not start"}: ${why}`;
   const caption = () => page.evaluate(([t, b]) => window.__watch.caption(t, b), [[`${race}   turn ${turn}/${want.length}   (test: ${acct.stop})`,
     ...fired, latest && `> ${latest}`, failure()].filter(Boolean).join("\n"), Boolean(why)]).catch(() => {}); // a page mid-reload has none
-  const send = (keys) => page.evaluate((k) => window.__watch.send(k), keys);
+  const send = (keys, prelude = false) => page.evaluate(([k, p]) => window.__watch.send(k, p), [keys, prelude]);
   const thrown = () => pageErrors[0] && `the page threw: ${pageErrors[0]}`;
   await caption(); // this row's, before the import: a refused one stays on the same page
   why = await load(page, row) ?? (pageErrors[0] ? `the page threw during the import: ${pageErrors[0]}` : null);
-  // The test's roster() and play(): Enter past the load, and wizard mode back on if any turn is played.
-  if (!why) why = (await send([{ key: "Enter" }])).stuck ?? null;
-  if (!why && want.length && !(await send([ctrl("w")])).messages.includes("Wizard mode on.")) why = "wizard mode did not come on";
+  // The keys the test gave the engine between the load and its first turn (Enter, Ctrl-W, a reveal), -more- answered here.
+  if (!why) {
+    const r = await send(acct.prelude, true);
+    why = r.stuck ?? null;
+    const said = r.messages.slice(r.keyed[1] ?? Infinity).filter((m) => m !== "Wizard mode on."); // past the load's Enter: a reveal's lines
+    if (said.length) fired.push(`before turn 1: ${said.map((m) => JSON.stringify(m)).join(" ")}`), console.log(`  ${fired.at(-1)}`);
+  }
   why ??= thrown();
   await caption();
   while (!why && turn < want.length) {
