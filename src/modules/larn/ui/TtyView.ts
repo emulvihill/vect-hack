@@ -6,9 +6,11 @@
 // .text-mode/#map styling.
 import { KeyQueue } from "../../../backplane/keyQueue";
 import { appendMessage } from "../../../ui/hud/messageLog";
+import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
+import { LARN_COLS, LARN_ROWS } from "../classifier";
 import type { LarnEvent, LarnKey } from "../protocol";
 import type { LarnHandler } from "../session";
-import { LarnGrid, gridToHtml } from "../grid";
+import { COLS, LarnGrid } from "../grid";
 import { mapKey } from "../keys";
 
 /** How long a burst may wait for an animation frame that may never come. Two
@@ -20,6 +22,8 @@ export class TtyView implements LarnHandler {
   private grid = new LarnGrid();
   private pending = false;
   private $map: HTMLElement;
+  private readonly panel: TermPanel;
+  private overlay = false;
   /** Single consumer, as the queue requires: the engine's one suspend point
    * is the only caller of nextKey. */
   private keys = new KeyQueue<LarnKey>();
@@ -32,9 +36,9 @@ export class TtyView implements LarnHandler {
   constructor() {
     const stage = document.getElementById("stage")!;
     stage.classList.add("text-mode");
-    this.$map = document.createElement("pre");
+    this.$map = document.createElement("div");
     this.$map.id = "map";
-    this.$map.translate = false;
+    this.panel = new TermPanel(this.$map);
     stage.appendChild(this.$map);
     document.addEventListener("keydown", this.keydown);
   }
@@ -45,6 +49,7 @@ export class TtyView implements LarnHandler {
       case "wipe": this.grid.wipe(ev.x, ev.y, ev.n); break;
       case "curs": this.grid.curs(ev.x, ev.y); break;
       case "clear": this.grid.clear(); break;
+      case "overlay": this.overlay = ev.active; break;
       case "flush": break; // frame boundary; redraws are coalesced below anyway
     }
     this.scheduleRender();
@@ -94,7 +99,11 @@ export class TtyView implements LarnHandler {
       this.pending = false;
       clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
-      this.$map.innerHTML = gridToHtml(this.grid);
+      const { cells, cursor } = this.grid;
+      // Map cells are glyphs: never translated.
+      this.panel.write(cells.map((row, y) => this.overlay || y >= LARN_ROWS
+        ? segmentRow(row, 0, COLS)
+        : [...segmentRow(row, 0, LARN_COLS, false), ...segmentRow(row, LARN_COLS, COLS)]), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

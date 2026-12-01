@@ -9,30 +9,23 @@
 // where a rAF-only gate would never paint at all.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AngbandEvent } from "../../../src/modules/angband/protocol";
+import { TermPanel } from "../../../src/ui/hud/termPanel";
 
-/** Counts the expensive half of a redraw: the seam is the grid module, so the
- *  count is of real gridToHtml calls, not of DOM writes that could still be
- *  hiding one string build per event behind a single innerHTML assignment. */
-const seam = vi.hoisted(() => ({ builds: 0 }));
-vi.mock("../../../src/modules/angband/grid", async (importOriginal) => {
-  const grid = await importOriginal<typeof import("../../../src/modules/angband/grid")>();
-  return {
-    ...grid,
-    gridToHtml: (g: Parameters<typeof grid.gridToHtml>[0]) => {
-      seam.builds++;
-      return grid.gridToHtml(g);
-    },
-  };
-});
+/** Counts the expensive half of a redraw: real TermPanel writes, each one a
+ *  whole 80x24 segmentation and DOM diff. */
+const builds = vi.spyOn(TermPanel.prototype, "write");
 
-/** Enough of an element for the stage and the map pre. */
+/** Enough of an element for the stage and the map's TermPanel. */
 class StubEl {
   id = "";
+  className = "";
   textContent = "";
-  innerHTML = "";
+  style: Record<string, string> = {};
+  parentElement: StubEl | null = null;
   children: StubEl[] = [];
   classList = { add() {} };
-  appendChild(c: StubEl) { this.children.push(c); return c; }
+  appendChild(c: StubEl) { c.remove(); c.parentElement = this; this.children.push(c); return c; }
+  remove() { this.parentElement?.children.splice(this.parentElement.children.indexOf(this), 1); this.parentElement = null; }
 }
 
 const els = new Map<string, StubEl>();
@@ -47,12 +40,15 @@ const { TtyView } = await import("../../../src/modules/angband/ui/TtyView");
 
 const cell = (x: number, ch: string): AngbandEvent =>
   ({ name: "text", x, y: 1, attr: 1, rgb: 0xffffff, text: ch });
-const $map = () => els.get("stage")!.children[0]!;
+/** The map's text, each run padded to its width. */
+const $map = () => els.get("stage")!.children[0]!.children.map((row) => row.children
+  .filter((run) => run.className !== "cursor")
+  .map((run) => run.textContent.padEnd(parseInt(/\d+/.exec(run.style.minWidth!)![0]))).join("")).join("\n");
 
 describe("TtyView redraw scheduling", () => {
   beforeEach(() => {
     els.clear();
-    seam.builds = 0;
+    builds.mockClear();
     vi.useFakeTimers();
   });
   afterEach(() => {
@@ -69,8 +65,8 @@ describe("TtyView redraw scheduling", () => {
     }
     await vi.runAllTimersAsync();
 
-    expect(seam.builds).toBe(1);
-    expect($map().innerHTML).toContain("#".repeat(50));
+    expect(builds).toHaveBeenCalledTimes(1);
+    expect($map()).toContain("#".repeat(50));
   });
 
   it("renders on the animation frame and drops the fallback timer", async () => {
@@ -81,12 +77,12 @@ describe("TtyView redraw scheduling", () => {
 
     const view = new TtyView();
     view.handle(cell(0, "@"));
-    expect(seam.builds).toBe(0); // nothing rebuilt on the event itself
+    expect(builds).toHaveBeenCalledTimes(0); // nothing rebuilt on the event itself
     frame!(0); // the frame wins the race
     await vi.runAllTimersAsync();
 
-    expect(seam.builds).toBe(1); // the losing timer must not render a second time
-    expect($map().innerHTML).toContain("@");
+    expect(builds).toHaveBeenCalledTimes(1); // the losing timer must not render a second time
+    expect($map()).toContain("@");
   });
 
   it("still renders when the animation frame never arrives (hidden pane)", async () => {
@@ -98,9 +94,9 @@ describe("TtyView redraw scheduling", () => {
     view.handle(cell(0, "@"));
     await vi.runAllTimersAsync();
 
-    expect(seam.builds).toBe(1);
+    expect(builds).toHaveBeenCalledTimes(1);
     expect(cancels).toBe(1); // the timer won, so the pending frame is dropped
-    expect($map().innerHTML).toContain("@");
+    expect($map()).toContain("@");
   });
 
   it("schedules again for the next burst", async () => {
@@ -110,7 +106,7 @@ describe("TtyView redraw scheduling", () => {
     view.handle(cell(1, "b"));
     await vi.runAllTimersAsync();
 
-    expect(seam.builds).toBe(2);
-    expect($map().innerHTML).toContain("ab");
+    expect(builds).toHaveBeenCalledTimes(2);
+    expect($map()).toContain("ab");
   });
 });

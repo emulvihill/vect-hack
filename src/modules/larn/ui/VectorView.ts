@@ -14,9 +14,10 @@ import { DungeonRenderer, type DungeonRendererOptions } from "../../../render/Du
 import { Radar } from "../../../ui/hud/Radar";
 import { appendMessage } from "../../../ui/hud/messageLog";
 import { LookHud } from "../../../ui/hud/Look";
+import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
 import { gazeKey } from "../../../ui/gazeControls";
 import { LARN_COLS, LARN_ROWS, LarnClassifier } from "../classifier";
-import { LarnGrid, gridRegionToHtml, gridToHtml } from "../grid";
+import { LarnGrid, gridRegionToHtml } from "../grid";
 import { mapKey, movementKey } from "../keys";
 import type { LarnEvent, LarnKey } from "../protocol";
 import type { LarnHandler } from "../session";
@@ -67,6 +68,9 @@ export class VectorView implements LarnHandler {
   private readonly $overlay = document.getElementById("overlay")!;
   private promptHtml = "";
   private readonly $sidebar: HTMLElement;
+  private readonly sidebar: TermPanel;
+  private readonly status = new TermPanel(this.$status);
+  private readonly overlay = new TermPanel(this.$overlay);
   private needsRecentre = true;
   private overlayActive = false;
   private pending = false;
@@ -79,10 +83,9 @@ export class VectorView implements LarnHandler {
     this.renderer.onFrame = (heading) => this.radar.draw(this.renderer.map, heading);
     this.look = new LookHud(canvas, canvas.parentElement ?? document.body, this.renderer);
 
-    this.$sidebar = document.createElement("pre");
+    this.$sidebar = document.createElement("div");
     this.$sidebar.id = "larn-sidebar";
-    // Kept out of page translation: redrawn on every screen change, so they would be re-translated each time.
-    this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
+    this.sidebar = new TermPanel(this.$sidebar);
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
     // The prompt is five term rows.
     this.$prompt.style.whiteSpace = "pre-wrap";
@@ -221,9 +224,12 @@ export class VectorView implements LarnHandler {
       if (prompt !== this.promptHtml) this.$prompt.innerHTML = this.promptHtml = prompt;
       this.$prompt.hidden = false;
       // The botside panel (col 69, rows 0-16).
-      this.$sidebar.innerHTML = gridRegionToHtml(this.tty, COL_SIDEBAR, 0, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
+      const { cells, cursor } = this.tty;
+      const rows = (top: number, height: number, left: number, width: number) =>
+        cells.slice(top, top + height).map((row) => segmentRow(row, left, left + width));
+      this.sidebar.write(rows(0, SIDEBAR_HEIGHT, COL_SIDEBAR, SIDEBAR_WIDTH), cursor.x - COL_SIDEBAR, cursor.y);
       // The two status rows (rows 17-18), full width.
-      this.$status.innerHTML = gridRegionToHtml(this.tty, 0, ROW_STATUS, 80, ROW_STATUS_HEIGHT);
+      this.status.write(rows(ROW_STATUS, ROW_STATUS_HEIGHT, 0, 80), cursor.x, cursor.y - ROW_STATUS);
       // A full-screen overlay (welcome, inventory, store, help) renders the
       // whole tty grid and hides the 3D surface + sidebar; restores when it
       // drops.
@@ -235,11 +241,12 @@ export class VectorView implements LarnHandler {
       // The overlay shows the prompt rows itself and may cover the strip.
       this.canvas.style.visibility = this.$prompt.style.visibility = this.overlayActive ? "hidden" : "";
       // The panel lists timed effects only, so it is usually blank.
-      const idle = this.tty.cells.slice(0, SIDEBAR_HEIGHT)
+      const idle = cells.slice(0, SIDEBAR_HEIGHT)
         .every((row) => row.slice(COL_SIDEBAR).every((c) => c.ch === " "));
       this.$sidebar.hidden = this.overlayActive || idle;
       this.$overlay.hidden = !this.overlayActive;
-      this.$overlay.innerHTML = this.overlayActive ? gridToHtml(this.tty) : "";
+      // A closed overlay keeps its rows, and so their translation, for the next time.
+      if (this.overlayActive) this.overlay.write(rows(0, 24, 0, 80), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

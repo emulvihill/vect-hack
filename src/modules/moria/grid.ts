@@ -1,9 +1,9 @@
 import { MORIA_COLS, MORIA_FRAME_BYTES, MORIA_ROWS } from "./protocol";
 
-const escapeHtml = (text: string) => text
-  .replace(/&/g, "&amp;")
-  .replace(/</g, "&lt;")
-  .replace(/>/g, "&gt;");
+// The side panel; the map fills the same rows to its right.
+export const SIDEBAR_COLS = 13;
+export const SIDEBAR_TOP = 1;
+export const SIDEBAR_ROWS = 22;
 
 export class MoriaGrid {
   cells = new Uint8Array(MORIA_FRAME_BYTES).fill(0x20);
@@ -14,6 +14,11 @@ export class MoriaGrid {
       throw new Error(`Moria frame must contain exactly 1,920 bytes, got ${cells.byteLength}`);
     this.cells = Uint8Array.from(cells);
     this.cursor = { x, y };
+  }
+
+  /** The frame as rows of one-character cells. */
+  rows(): { ch: string }[][] {
+    return this.toText().split("\n").map((row) => Array.from(row, (ch) => ({ ch })));
   }
 
   toText(): string {
@@ -28,19 +33,3 @@ export class MoriaGrid {
   }
 }
 
-export function gridToHtml(grid: MoriaGrid): string {
-  const rows: string[] = [];
-  const cursorInRange = grid.cursor.x >= 0 && grid.cursor.x < MORIA_COLS
-    && grid.cursor.y >= 0 && grid.cursor.y < MORIA_ROWS;
-  for (let y = 0; y < MORIA_ROWS; y++) {
-    let row = "";
-    for (let x = 0; x < MORIA_COLS; x++) {
-      const ch = escapeHtml(String.fromCharCode(grid.cells[y * MORIA_COLS + x]!));
-      row += cursorInRange && x === grid.cursor.x && y === grid.cursor.y
-        ? `<span class="cursor" style="text-decoration:underline">${ch}</span>`
-        : ch;
-    }
-    rows.push(row);
-  }
-  return rows.join("\n");
-}

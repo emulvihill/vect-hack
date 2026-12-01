@@ -88,8 +88,3 @@ export function gridRegionToHtml(
   }
   return rows.join("\n");
 }
-
-/** Color-run HTML for the complete 80x24 term. */
-export function gridToHtml(grid: LarnGrid): string {
-  return gridRegionToHtml(grid, 0, 0, COLS, ROWS);
-}

@@ -4,6 +4,10 @@
 // Backplane in the spike is exactly this grid; classification is a later phase.
 export const COLS = 80;
 export const ROWS = 24;
+// The map's edges, pinned to upstream ui-term.c's SIDEBAR_LEFT arrays and ui-term.h.
+export const ROW_TOP = 1;
+export const ROW_BOTTOM = 1;
+export const COL_MAP = 13;
 
 // TtyCell is the Module's tty scratch surface, deliberately NOT the Backplane's
 // Cell: two tty grids do not make a Backplane.
@@ -87,9 +91,4 @@ export function gridRegionToHtml(
     rows.push(html);
   }
   return rows.join("\n");
-}
-
-/** Color-run HTML for the complete 80x24 term. */
-export function gridToHtml(grid: AngbandGrid): string {
-  return gridRegionToHtml(grid, 0, 0, COLS, ROWS);
 }

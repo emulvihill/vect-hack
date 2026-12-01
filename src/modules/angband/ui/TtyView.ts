@@ -5,9 +5,10 @@
 // of VectorView. Reuses index.html's existing .text-mode/#map styling.
 import { KeyQueue } from "../../../backplane/keyQueue";
 import { appendMessage } from "../../../ui/hud/messageLog";
+import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
 import type { AngbandEvent, AngbandKey } from "../protocol";
 import type { AngbandHandler } from "../session";
-import { AngbandGrid, gridToHtml } from "../grid";
+import { AngbandGrid, COL_MAP, COLS, ROW_BOTTOM, ROW_TOP, ROWS } from "../grid";
 import { mapKey } from "../keys";
 
 /** How long a burst may wait for an animation frame that may never come. Two
@@ -19,6 +20,8 @@ export class TtyView implements AngbandHandler {
   private grid = new AngbandGrid();
   private pending = false;
   private $map: HTMLElement;
+  private readonly panel: TermPanel;
+  private overlay = false;
   /** Single consumer, as the queue requires: the engine's one suspend point
    * is the only caller of nextKey. */
   private keys = new KeyQueue<AngbandKey>();
@@ -31,9 +34,9 @@ export class TtyView implements AngbandHandler {
   constructor() {
     const stage = document.getElementById("stage")!;
     stage.classList.add("text-mode");
-    this.$map = document.createElement("pre");
+    this.$map = document.createElement("div");
     this.$map.id = "map";
-    this.$map.translate = false;
+    this.panel = new TermPanel(this.$map);
     stage.appendChild(this.$map);
     document.addEventListener("keydown", this.keydown);
   }
@@ -44,6 +47,7 @@ export class TtyView implements AngbandHandler {
       case "wipe": this.grid.wipe(ev.x, ev.y, ev.n); break;
       case "curs": this.grid.curs(ev.x, ev.y); break;
       case "clear": this.grid.clear(); break;
+      case "overlay": this.overlay = ev.active; break;
       case "flush": break; // frame boundary; redraws are coalesced below anyway
     }
     this.scheduleRender();
@@ -95,7 +99,11 @@ export class TtyView implements AngbandHandler {
       this.pending = false;
       clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
-      this.$map.innerHTML = gridToHtml(this.grid);
+      const { cells, cursor } = this.grid;
+      // Map cells are glyphs: never translated.
+      this.panel.write(cells.map((row, y) => this.overlay || y < ROW_TOP || y >= ROWS - ROW_BOTTOM
+        ? segmentRow(row, 0, COLS)
+        : [...segmentRow(row, 0, COL_MAP), ...segmentRow(row, COL_MAP, COLS, false)]), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

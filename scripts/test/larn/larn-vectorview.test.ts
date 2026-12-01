@@ -39,15 +39,16 @@ vi.mock("../../../src/ui/hud/Radar", () => ({ Radar: FakeRadar }));
 
 class StubEl {
   id = "";
+  className = "";
   textContent = "";
   innerHTML = "";
   hidden = false;
-  style = { visibility: "" };
+  style: Record<string, string> = { visibility: "" };
   parentElement: StubEl | null = null;
   children: StubEl[] = [];
   classList = { add: vi.fn() };
   listeners = new Map<string, Array<(e: any) => void>>();
-  appendChild(c: StubEl) { c.parentElement = this; this.children.push(c); return c; }
+  appendChild(c: StubEl) { c.remove(); c.parentElement = this; this.children.push(c); return c; }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((c) => c !== this); }
   addEventListener(type: string, fn: (e: any) => void) {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
@@ -87,6 +88,11 @@ function rec(
 }
 
 const flush = async () => { await vi.runAllTimersAsync(); };
+
+/** A TermPanel's text, each run padded to its width. */
+const panelText = (el: StubEl) => el.children.map((row) => row.children
+  .filter((run) => run.className !== "cursor")
+  .map((run) => run.textContent.padEnd(parseInt(/\d+/.exec(run.style.minWidth!)![0]))).join("")).join("\n");
 
 describe("Larn VectorView", () => {
   beforeEach(() => {
@@ -162,12 +168,12 @@ describe("Larn VectorView", () => {
     view.handle({ name: "text", x: 0, y: 17, rgb: 0xffffff, text: "Spells:  0( 0)" });
     view.handle({ name: "text", x: 69, y: 0, rgb: 0xffcc00, text: "stealth" });
     view.handle({ name: "text", x: 0, y: 19, rgb: 0xffffff, text: "Welcome to Larn" });
-    // Park the cursor off the asserted cells so the cursor span does not split them.
+    // Park the cursor off the asserted prompt cells so its cursor span does not split them.
     view.handle({ name: "curs", x: 79, y: 23 });
     await flush();
-    expect(els.get("status")!.innerHTML).toContain("Spells:");
+    expect(panelText(els.get("status")!)).toContain("Spells:");
     expect(sidebar.hidden).toBe(false);
-    expect(sidebar.innerHTML).toContain("stealth");
+    expect(panelText(sidebar)).toContain("stealth");
     expect(els.get("prompt")!.innerHTML).toContain("Welcome to Larn");
   });
 
@@ -177,22 +183,22 @@ describe("Larn VectorView", () => {
     view.handle({ name: "text", x: 0, y: 0, rgb: 0xffffff, text: "Welcome to the game" });
     // A blank panel stays hidden, so give it an effect.
     view.handle({ name: "text", x: 69, y: 1, rgb: 0xffcc00, text: "stealth" });
-    // Park the cursor off the asserted cell so the cursor span does not split it.
-    view.handle({ name: "curs", x: 79, y: 23 });
     view.handle({ name: "overlay", active: true });
     view.handle({ name: "flush" });
     await flush();
-    expect(els.get("overlay")!.hidden).toBe(false);
-    expect(els.get("overlay")!.innerHTML.split("\n")).toHaveLength(24);
-    expect(els.get("overlay")!.innerHTML).toContain("Welcome to the game");
+    const overlay = els.get("overlay")!;
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.children.filter((row) => row.className === "trow")).toHaveLength(24);
+    expect(panelText(overlay)).toContain("Welcome to the game");
     // The 3D surface (canvas) and sidebar are hidden while the overlay is up.
     expect(canvas.style.visibility).toBe("hidden");
     const sidebar = els.get("stage")!.children.find((e) => e.id === "larn-sidebar")!;
     expect(sidebar.hidden).toBe(true);
     view.handle({ name: "overlay", active: false });
     await flush();
-    expect(els.get("overlay")!.hidden).toBe(true);
-    expect(els.get("overlay")!.innerHTML).toBe("");
+    expect(overlay.hidden).toBe(true);
+    // Hidden, not cleared: the rows keep their translation for the next time.
+    expect(panelText(overlay)).toContain("Welcome to the game");
     expect(canvas.style.visibility).toBe("");
     expect(sidebar.hidden).toBe(false);
   });
@@ -322,7 +328,7 @@ describe("Larn VectorView", () => {
     expect(() => tty.forEach((event) => view.handle(event))).not.toThrow();
     await flush();
     const map = els.get("stage")!.children.find((e) => e.id === "map")!;
-    const drawn = map.innerHTML;
+    const drawn = panelText(map);
     expect(drawn).toContain("hi");
 
     // not.toThrow() was the whole test (vect-hack-8r0), so a TtyView that
@@ -337,13 +343,13 @@ describe("Larn VectorView", () => {
     ];
     expect(() => semantic.forEach((event) => view.handle(event))).not.toThrow();
     await flush();
-    expect(map.innerHTML).toBe(drawn);
+    expect(panelText(map)).toBe(drawn);
 
     // The tty half still reaches the grid afterwards — otherwise "drawing only
     // the tty ones" would also hold for a view that had stopped drawing.
     view.handle({ name: "wipe", x: 0, y: 0, n: 5 });
     view.handle({ name: "clear" });
     await flush();
-    expect(map.innerHTML).not.toBe(drawn);
+    expect(panelText(map)).not.toBe(drawn);
   });
 });

@@ -4,19 +4,16 @@ import { DungeonRenderer, type DungeonRendererOptions } from "../../../render/Du
 import { Radar } from "../../../ui/hud/Radar";
 import { appendMessage } from "../../../ui/hud/messageLog";
 import { LookHud } from "../../../ui/hud/Look";
+import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
 import { gazeKey } from "../../../ui/gazeControls";
 import { ANGBAND_COLS, ANGBAND_ROWS, AngbandClassifier } from "../classifier";
-import { AngbandGrid, gridRegionToHtml, gridToHtml } from "../grid";
+import { AngbandGrid, COL_MAP, gridRegionToHtml, ROW_BOTTOM, ROW_TOP } from "../grid";
 import { angbandKeyDir, inferAngbandHit, type Dir, type Point } from "../hitInference";
 import { mapKey, movementKey } from "../keys";
 import type { AngbandEvent, AngbandKey } from "../protocol";
 import type { AngbandHandler } from "../session";
 
 const FRAME_FALLBACK_MS = 32;
-// Pinned to upstream ui-term.c's SIDEBAR_LEFT arrays and ui-term.h's map edge.
-const ROW_TOP = 1;
-const ROW_BOTTOM = 1;
-const COL_MAP = 13;
 
 /** Angband's semantic dungeon view plus a mirror of its canonical 80x24 term. */
 export class VectorView implements AngbandHandler {
@@ -38,6 +35,9 @@ export class VectorView implements AngbandHandler {
   private readonly $overlay = document.getElementById("overlay")!;
   private promptHtml = "";
   private readonly $sidebar: HTMLElement;
+  private readonly sidebar: TermPanel;
+  private readonly status = new TermPanel(this.$status);
+  private readonly overlay = new TermPanel(this.$overlay);
   private needsRecentre = true;
   private overlayActive = false;
   private pending = false;
@@ -53,10 +53,9 @@ export class VectorView implements AngbandHandler {
     this.renderer.onFrame = (heading) => this.radar.draw(this.renderer.map, heading);
     this.look = new LookHud(canvas, canvas.parentElement ?? document.body, this.renderer);
 
-    this.$sidebar = document.createElement("pre");
+    this.$sidebar = document.createElement("div");
     this.$sidebar.id = "angband-sidebar";
-    // Kept out of page translation: redrawn on every screen change, so they would be re-translated each time.
-    this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
+    this.sidebar = new TermPanel(this.$sidebar);
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
 
     document.addEventListener("keydown", this.keydown);
@@ -230,13 +229,15 @@ export class VectorView implements AngbandHandler {
       // an unchanged prompt keeps the page's translation
       if (prompt !== this.promptHtml) this.$prompt.innerHTML = this.promptHtml = prompt;
       this.$prompt.hidden = false;
-      this.$sidebar.innerHTML = gridRegionToHtml(
-        this.tty, 0, ROW_TOP, COL_MAP, 24 - ROW_TOP - ROW_BOTTOM,
-      );
+      const { cells, cursor } = this.tty;
+      const rows = (top: number, bottom: number, width: number) =>
+        cells.slice(top, bottom).map((row) => segmentRow(row, 0, width));
+      this.sidebar.write(rows(ROW_TOP, 24 - ROW_BOTTOM, COL_MAP), cursor.x, cursor.y - ROW_TOP);
       this.$sidebar.hidden = this.overlayActive;
-      this.$status.innerHTML = gridRegionToHtml(this.tty, 0, 24 - ROW_BOTTOM, 80, ROW_BOTTOM);
+      this.status.write(rows(24 - ROW_BOTTOM, 24, 80), cursor.x, cursor.y - (24 - ROW_BOTTOM));
       this.$overlay.hidden = !this.overlayActive;
-      this.$overlay.innerHTML = this.overlayActive ? gridToHtml(this.tty) : "";
+      // A closed overlay keeps its rows, and so their translation, for the next time.
+      if (this.overlayActive) this.overlay.write(rows(0, 24, 80), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

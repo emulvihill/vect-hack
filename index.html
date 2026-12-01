@@ -43,6 +43,12 @@
       border: 1px solid var(--vh-panel-border); pointer-events: none;
       white-space: pre;
     }
+    /* Terminal rows (termPanel.ts): one block per column run. */
+    .trow { display: flex; position: relative; min-height: 1.25em; }
+    .trow > div { flex: none; white-space: pre; box-sizing: border-box; }
+    .trow > .cursor { position: absolute; bottom: 0; width: 1ch; border-bottom: 1px solid; }
+    #status .trow { flex-wrap: wrap; --run-max: 100%; }
+    #status .trow > div { flex-shrink: 1; white-space: pre-wrap; }
     #map { position: absolute; inset: 0; margin: 0; padding: 4px 8px; white-space: pre; overflow: auto; }
     #radar {
       position: absolute; right: 14px; top: 14px;

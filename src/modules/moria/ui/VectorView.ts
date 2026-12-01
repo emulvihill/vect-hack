@@ -4,10 +4,11 @@ import { DungeonRenderer, type DungeonRendererOptions } from "../../../render/Du
 import { Radar } from "../../../ui/hud/Radar";
 import { appendMessage } from "../../../ui/hud/messageLog";
 import { LookHud } from "../../../ui/hud/Look";
+import { segmentRow, TermPanel, type Seg } from "../../../ui/hud/termPanel";
 import { STEP_OF } from "../../../ui/gaze";
 import { gazeKey } from "../../../ui/gazeControls";
 import { MORIA_COLS, MORIA_ROWS, MoriaClassifier } from "../classifier";
-import { MoriaGrid, gridToHtml } from "../grid";
+import { MoriaGrid, SIDEBAR_COLS, SIDEBAR_ROWS, SIDEBAR_TOP } from "../grid";
 import {
   inferMoriaHit,
   moriaKeyDir,
@@ -24,9 +25,6 @@ import type { MoriaHandler } from "../session";
 const FRAME_FALLBACK_MS = 32;
 const TTY_COLS = 80;
 const PROMPT_ROW = 0;
-const SIDEBAR_COLS = 13;
-const SIDEBAR_TOP = 1;
-const SIDEBAR_ROWS = 22;
 
 /** Umoria's sanitized semantic dungeon plus its canonical 80x24 term mirror. */
 export class VectorView implements MoriaHandler {
@@ -49,6 +47,9 @@ export class VectorView implements MoriaHandler {
   private readonly $overlay = document.getElementById("overlay")!;
   private promptHtml = "";
   private readonly $sidebar: HTMLElement;
+  private readonly sidebar: TermPanel;
+  private readonly status = new TermPanel(this.$status);
+  private readonly overlay = new TermPanel(this.$overlay);
   private state: MoriaSemanticState | null = null;
   private needsRecentre = true;
   private pending = false;
@@ -72,10 +73,9 @@ export class VectorView implements MoriaHandler {
     this.renderer.onFrame = (heading) => this.radar.draw(this.renderer.map, heading);
     this.look = new LookHud(canvas, canvas.parentElement ?? document.body, this.renderer);
 
-    this.$sidebar = document.createElement("pre");
+    this.$sidebar = document.createElement("div");
     this.$sidebar.id = "moria-sidebar";
-    // Kept out of page translation: redrawn on every screen change, so they would be re-translated each time.
-    this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
+    this.sidebar = new TermPanel(this.$sidebar);
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
 
     document.addEventListener("keydown", this.keydown);
@@ -307,23 +307,30 @@ export class VectorView implements MoriaHandler {
       // an unchanged prompt keeps the page's translation
       if (prompt !== this.promptHtml) this.$prompt.innerHTML = this.promptHtml = prompt;
       this.$prompt.hidden = false;
-      this.$sidebar.innerHTML = gridRegionToHtml(
-        this.tty, 0, SIDEBAR_TOP, SIDEBAR_COLS, SIDEBAR_ROWS,
+      const cells = this.tty.rows();
+      const { cursor } = this.tty;
+      this.sidebar.write(
+        cells.slice(SIDEBAR_TOP, SIDEBAR_TOP + SIDEBAR_ROWS).map((row) => segmentRow(row, 0, SIDEBAR_COLS)),
+        cursor.x, cursor.y - SIDEBAR_TOP,
       );
-      this.$status.textContent = this.state === null ? "" : statusText(this.state);
+      this.status.write(this.state === null ? [] : [statusSegs(this.state)]);
 
       const overlayActive = this.state !== null && this.state.overlay !== OVERLAY.NONE;
       this.canvas.style.visibility = overlayActive ? "hidden" : "";
       this.$sidebar.hidden = overlayActive;
       this.$overlay.hidden = !overlayActive;
-      this.$overlay.innerHTML = overlayActive ? gridToHtml(this.tty) : "";
+      // A closed overlay keeps its rows, and so their translation, for the next time.
+      if (overlayActive) this.overlay.write(cells.map((row) => segmentRow(row, 0, TTY_COLS)), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);
   }
 }
 
-function statusText(state: MoriaSemanticState): string {
+/** The status line as runs: the turn count is its own run, so the words beside it are written once. */
+function statusSegs(state: MoriaSemanticState): Seg[] {
+  const seg = (text: string, gap: number, translate = false): Seg =>
+    ({ parts: [{ text }], width: text.length + gap, translate });
   const conditions = [
     state.blind ? "Blind" : "",
     state.hallucinating ? "Hallucinating" : "",
@@ -331,10 +338,16 @@ function statusText(state: MoriaSemanticState): string {
     state.afraid ? "Afraid" : "",
     state.poisoned ? "Poisoned" : "",
     state.resting ? "Resting" : "",
-  ].filter(Boolean).join(" ");
-  return `${state.playerName}  L${state.playerLevel} XP ${state.experience} AU ${state.gold}`
-    + `  HP ${state.hp}/${state.maxHp} MP ${state.mana}/${state.maxMana} AC ${state.ac}`
-    + `  Depth ${state.depth} Turn ${state.turn}${conditions ? `  ${conditions}` : ""}`;
+  ].filter(Boolean);
+  return [
+    seg(state.playerName, 2),
+    seg(`L${state.playerLevel} XP ${state.experience} AU ${state.gold}`, 2),
+    seg(`HP ${state.hp}/${state.maxHp} MP ${state.mana}/${state.maxMana} AC ${state.ac}`, 2),
+    seg(`Depth ${state.depth}`, 1, true),
+    seg("Turn", 1, true),
+    seg(`${state.turn}`, 2),
+    ...conditions.map((text) => seg(text, 1, true)),
+  ];
 }
 
 function gridRegionToHtml(

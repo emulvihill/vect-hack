@@ -1,9 +1,9 @@
 // The 80x24 grid model behind the Angband tty view and the boot smoke test.
-// Pure: no DOM. gridToHtml is the render half, kept pure so vitest can pin
-// color runs and the cursor without a browser.
+// Pure: no DOM. gridRegionToHtml is the prompt's render half, kept pure so
+// vitest can pin color runs and the cursor without a browser.
 import { describe, expect, it } from "vitest";
 import {
-  AngbandGrid, COLS, ROWS, gridRegionToHtml, gridToHtml,
+  AngbandGrid, COLS, ROWS, gridRegionToHtml,
 } from "../../../src/modules/angband/grid";
 
 describe("AngbandGrid", () => {
@@ -54,25 +54,8 @@ describe("AngbandGrid", () => {
   });
 });
 
-describe("gridToHtml", () => {
-  it("emits color runs and escapes HTML", () => {
-    const g = new AngbandGrid();
-    g.text(0, 0, 0xff0000, "<b>");
-    g.curs(40, 12); // off row 0: the cursor gets its own span (below) and
-                    // would otherwise split the run it starts on top of
-    const row0 = gridToHtml(g).split("\n")[0]!;
-    expect(row0).toContain("&lt;b&gt;");
-    expect(row0).toContain("color:#ff0000");
-  });
-
-  it("marks the cursor cell", () => {
-    const g = new AngbandGrid();
-    g.text(0, 2, 0xffffff, "@");
-    g.curs(0, 2);
-    expect(gridToHtml(g).split("\n")[2]).toContain('class="cursor"');
-  });
-
-  it("renders a clipped region with the same escaping, color runs, and cursor semantics", () => {
+describe("gridRegionToHtml", () => {
+  it("renders a clipped region with escaping, color runs, and the cursor", () => {
     const g = new AngbandGrid();
     g.text(11, 1, 0xff0000, "<&A");
     g.text(14, 1, 0x00ff00, "B");
@@ -84,11 +67,5 @@ describe("gridToHtml", () => {
     expect(html).toContain("color:#ff0000");
     expect(html).toContain("color:#00ff00");
     expect(html).not.toContain("\n");
-  });
-
-  it("delegates the full grid to region rendering", () => {
-    const g = new AngbandGrid();
-    g.text(0, 0, 0x123456, "x");
-    expect(gridToHtml(g)).toBe(gridRegionToHtml(g, 0, 0, COLS, ROWS));
   });
 });
