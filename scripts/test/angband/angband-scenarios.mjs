@@ -84,6 +84,13 @@ export const BLOW_EFFECTS = {
   TERRIFY: { evidence: [/^You are terrified!$/, /^You are more scared!$/], saved: [/^You stand your ground!$/],
     effect: "The blow does its damage, then rolls the hero's saving throw ('You stand your ground!'), else tries fear, which this hero refuses.",
     proves: "A fear line, or the blow's own save line, followed the race's blow line: the terrify handler ran (resisted when the hero saved)." },
+  // Stat drains (effect-handler-general.c DRAIN_STAT): this hero sustains nothing, and the cure restores each turn.
+  ...Object.fromEntries([["STR", "weak"], ["INT", "stupid"], ["WIS", "naive"], ["DEX", "clumsy"], ["CON", "sickly"]].map(([stat, word]) => [`LOSE_${stat}`, {
+    evidence: [new RegExp(`^You feel very ${word}\\.$`)], effect: `The blow does its damage, then drains ${stat} by one step.`,
+    proves: `'You feel very ${word}.' followed the race's own blow line, which only a landed ${stat} drain prints.` }])),
+  LOSE_ALL: { evidence: ["weak", "clumsy", "sickly", "stupid", "naive"].map((w) => new RegExp(`^You feel very ${w}\\.$`)),
+    effect: "The blow does its damage, then drains STR, DEX, CON, INT and WIS by one step each.",
+    proves: "A drain line followed the race's own blow line: the handler ran, though one line does not show all five drains." },
 };
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
