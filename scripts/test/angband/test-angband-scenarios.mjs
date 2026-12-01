@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CTRL_X, KC_ENTER, bootAngband, fail } from "./angband-play.mjs";
 import { BASE, BLOW_EFFECTS, FLAG_TEMPLATES, HIDDEN, MONSTER_PREP, NOT_EXERCISED, ON_FLOOR, ROWS, SPELL_TEMPLATES, STRUCTURAL,
-  TEMPLATES, TURNS, USE } from "./angband-scenarios.mjs";
+  TEMPLATES, TURNS, UNPROVED_FLAGS, USE } from "./angband-scenarios.mjs";
 import { AngbandClassifier } from "../../../src/modules/angband/classifier.ts";
 import { GRID, GRID_FLAG, GRID_STRIDE } from "../../../src/modules/angband/mapRecords.ts";
 import { KC_ESCAPE } from "../../../src/modules/angband/protocol.ts";
@@ -145,7 +145,8 @@ function powersOf(r) {
   const flags = [...r.flags].filter((f) => FLAG_TEMPLATES[f]).map((f) => ({
     name: `flag:${f}`, kind: "flag", template: FLAG_TEMPLATES[f], patterns: (FLAG_TEMPLATES[f].evidence ?? []).map(named(r)),
     watch: FLAG_TEMPLATES[f].watch, reason: null }));
-  return [...spells, ...blows, ...flags];
+  const unproved = [...r.flags].filter((f) => UNPROVED_FLAGS[f]).map((f) => ({ name: `flag:${f}`, kind: "flag", patterns: [], reason: UNPROVED_FLAGS[f] }));
+  return [...spells, ...blows, ...flags, ...unproved];
 }
 /** The race's blow lines (mon-blows.c display_blow_message_vs_player), each with the effects of the blows that print it. */
 const blowLines = (r) => Object.entries(Object.groupBy(r.blows, (b) => b.method)).flatMap(([method, bs]) => ACTS[method].map((act) => ({
@@ -936,6 +937,7 @@ function checkRoster() {
   for (const key of Object.keys(HIDDEN)) if (!used.has(key)) fail(`hidden reason ${key}: no race has it`);
   // Every table entry is whole, and is what the accounting looks up for some race the sweep runs.
   const run = RACES.filter((_, i) => !NOT_EXERCISED[ROSTER[i]]);
+  for (const f of Object.keys(UNPROVED_FLAGS)) if (!run.some((r) => r.flags.has(f))) fail(`UNPROVED_FLAGS.${f}: no race run carries it`);
   const looked = { STRUCTURAL: run.flatMap((r) => r.spells), SPELL_TEMPLATES: run.flatMap((r) => r.spells.map(spellKey)),
     BLOW_EFFECTS: run.flatMap((r) => r.blows.map((b) => b.effect)), FLAG_TEMPLATES: run.flatMap((r) => [...r.flags]) };
   for (const [table, entries] of Object.entries({ STRUCTURAL, SPELL_TEMPLATES, BLOW_EFFECTS, FLAG_TEMPLATES }))

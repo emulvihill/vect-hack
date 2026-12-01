@@ -125,6 +125,14 @@ export const BLOW_EFFECTS = {
 };
 // Keyed by race flag: { evidence: [/^…$/] } credited by any line of the turn ("{name}" is the race's message name), or, for a
 // flag with no line of its own, { watch: { <comparing EXPECT key>: value } } judged each turn against the start of play; plus effect, proves.
+// Race flags each carrier's row names as not exercised, with the reason. SMASH_WALL is absent: only Morgoth carries it.
+const WALLS = "a race summoned beside a still hero fights it and never needs to cross a wall, and crossing one prints no line";
+export const UNPROVED_FLAGS = {
+  PASS_WALL: WALLS, KILL_WALL: WALLS,
+  NEVER_MOVE: "beside a still hero no race needs to move, so staying put shows nothing, and the flag prints no line",
+  NEVER_BLOW: "it prints no line, and a monster beside the hero that never hits shows only an absence",
+  ATTR_CLEAR: "the clear races are white and the lit floor under them is drawn white too, so the colour cannot show it; the mimic carriers draw the object they mimic",
+};
 export const FLAG_TEMPLATES = {
   // A breeder prints nothing (mon-move.c monster_turn_multiply); its clone lands awake beside it.
   MULTIPLY: { watch: { more: "{name}" }, effect: "Each awake turn the breeder may clone itself into an empty grid next to it, using that turn.",
