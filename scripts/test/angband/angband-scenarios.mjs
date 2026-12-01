@@ -73,6 +73,17 @@ export const BLOW_EFFECTS = {
   POISON: { evidence: [/^You are poisoned!$/, /^You are more poisoned!$/],
     effect: "A hit does poison damage, then adds 5 + 1d(level) turns of poison; poison stacks.",
     proves: "The poison line followed the race's own blow line: the timer started, or rose on a second poison blow in the turn." },
+  BLIND: { evidence: [/^You are blind\.$/], effect: "The blow does its damage, then blinds the hero for 10 + 1d(level) turns (no save).",
+    proves: "'You are blind.' followed the race's own blow line: the blindness timer started." },
+  CONFUSE: { evidence: [/^You are confused!$/, /^You are more confused!$/], effect: "The blow does its damage, then confuses the hero for 3 + 1d(level) turns (no save).",
+    proves: "The confusion line followed the race's own blow line: the timer started, or rose on a second confusing blow in the turn." },
+  // Lands only past a saving throw of about 70%; "You resist the effects!" is not listed, so the row waits for a landing.
+  PARALYZE: { evidence: [/^You are paralysed!$/], effect: "The blow does its damage, then, past the hero's saving throw, paralyses for 3 + 1d(level) turns.",
+    proves: "'You are paralysed!' followed the race's own blow line: the paralysis landed." },
+  // A level-30 Warrior's BRAVERY_30 refuses fear, so only the save line can follow this blow on this hero.
+  TERRIFY: { evidence: [/^You are terrified!$/, /^You are more scared!$/], saved: [/^You stand your ground!$/],
+    effect: "The blow does its damage, then rolls the hero's saving throw ('You stand your ground!'), else tries fear, which this hero refuses.",
+    proves: "A fear line, or the blow's own save line, followed the race's blow line: the terrify handler ran (resisted when the hero saved)." },
 };
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
