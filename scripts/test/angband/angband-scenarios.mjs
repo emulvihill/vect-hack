@@ -19,7 +19,7 @@ export const MONSTER_PREP = {
   wear: "Rings/See Invisible",
 };
 
-// After the reload, hero turns the hero stands still, cured each turn, while the summoned race acts.
+// Turns of play after the reload: each turn the hero is cured and stands still (one command) while the race acts.
 export const TURNS = 500;
 // Spells culled beside a hero at full health (mon-attack.c remove_bad_spells); one that fires anyway is observed.
 export const STRUCTURAL = {
