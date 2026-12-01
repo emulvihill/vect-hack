@@ -4,6 +4,8 @@
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
 // it acts, and each of its powers is observed, not fired or not exercised (the totals count a failed row's as not reached).
+// --watch <ms> redraws the TTY and a status line at each command wait, then pauses, so a person can follow the rows of a
+// single run (--only, or the hand rows); with --sweep it is refused, since a sweep's rows play in child processes.
 import "fake-indexeddb/auto";
 import { fork } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -168,6 +170,10 @@ const DIR = { "-1,1": "1", "0,1": "2", "1,1": "3", "-1,0": "4", "1,0": "6", "-1,
 const classifier = new AngbandClassifier();
 const args = process.argv.slice(2);
 const only = args.includes("--only") ? args[args.indexOf("--only") + 1] ?? fail("--only needs a kind") : null;
+const watch = args.includes("--watch") ? Number(args[args.indexOf("--watch") + 1]) : null;
+if (watch !== null && !(watch >= 0)) fail("--watch needs a pause in ms");
+if (watch !== null && args.includes("--sweep")) fail("--watch follows a single run: a sweep's rows play in child processes");
+let clock = ""; // the watched status line: the row, and the turn while it plays
 const at = (x, y) => y * 256 + x;
 // Left in the volume after each export: a boot that really loaded its blob has none.
 const CANARY = `${VOLUMES.angband.mountpoint}/save/canary`;
@@ -229,6 +235,10 @@ async function send(s, keys, answer = () => null, limit = 50) {
       s.parityChecks++;
       const bad = parity(s);
       if (bad.length) fail(`map parity at "${top(s)}": ${bad.length} cells, ${bad.slice(0, 5).join("; ")}`);
+      if (watch !== null && s.engine.grid.toText() !== s.shown) { // a wait that changed nothing is not redrawn
+        process.stdout.write(`\x1b[H\x1b[2J${(s.shown = s.engine.grid.toText())}\n${clock}\n`);
+        await new Promise((r) => setTimeout(r, watch));
+      }
     }
     const line = top(s);
     let key;
@@ -670,6 +680,7 @@ async function play(s, row) {
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
     else {
       turn++;
+      clock = `${row.kind}: turn ${turn} of ${TURNS}`;
       const mark = { messages: s.messages.length, effects: s.effects.length };
       const before = row.powers.some((p) => p.template && !seen.has(p.name)) ? snapshot(s, mark) : null;
       s.frames = [];
@@ -782,6 +793,7 @@ async function buildBase(prep) {
 
 /** One row's error (null on a pass) and sentences; a failed row's engine is closed so the next owns the volume. */
 async function attempt(row, base) {
+  clock = row.kind;
   try {
     return { error: null, ...await (row.race === undefined ? scenario(row, base) : roster(row, base)) };
   } catch (e) {
