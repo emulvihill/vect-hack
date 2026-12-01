@@ -12,11 +12,15 @@ export const BASE = [
   CTRL_A, "A", CTRL_A, "l", CTRL_A, "z20", ENTER,
 ];
 
-// The monster roster's base adds, after BASE: keys, a 10000-turn taunt (TIMED_INC:TAUNT), so monsters skip the flee logic
-// (mon-move.c); wear, the ring, so an INVISIBLE race is drawn.
+// The monster roster's base adds, after BASE: timed, 10000 turns of each (TIMED_INC) with its on-begin line (player_timed.txt):
+// a taunt, so monsters skip the flee logic (mon-move.c), and the four elemental resists, which the per-turn cure keeps (no poison
+// resist: it would silence blow:POISON); wear, the ring, so an INVISIBLE race is drawn, and armour with pluses for DISENCHANT to
+// strip; carry, a charged wand for DRAIN_CHARGES.
 export const MONSTER_PREP = {
-  keys: [CTRL_A, "E", "TIMED_INC", ENTER, "10000", ENTER, "TAUNT", ENTER, ENTER, ENTER, ENTER, ENTER],
-  wear: "Rings/See Invisible",
+  timed: { TAUNT: "You start aggravating your enemies!", OPP_ACID: "You feel resistant to acid!",
+    OPP_ELEC: "You feel resistant to electricity!", OPP_FIRE: "You feel resistant to fire!", OPP_COLD: "You feel resistant to cold!" },
+  wear: ["Rings/See Invisible", "Cloaks/Ethereal Cloak", "Shields/Mithril Shield", "Gloves/Set of Alchemist's Gloves"],
+  carry: "Wands/Magic Missile",
 };
 
 // Turns of play after the reload: each turn the hero is cured and stands still (one command) while the race acts.
@@ -74,7 +78,7 @@ export const BLOW_EFFECTS = {
   // Element lines print before the race's own blow line (mon-blows.c melee_effect_elemental): they lead.
   ...Object.fromEntries([["ACID", "covered in acid!"], ["ELEC", "struck by electricity!"], ["FIRE", "enveloped in flames!"], ["COLD", "covered with frost!"]]
     .map(([e, line]) => [e, { evidence: [new RegExp(`^You are ${line}$`)], leads: true,
-      effect: `The blow prints its element line, then deals the larger of its physical and its ${e.toLowerCase()} damage, which may destroy unworn items.`,
+      effect: `The blow prints its element line, then deals the larger of its physical and its ${e.toLowerCase()} damage (a third under the hero's temporary resist), which may destroy unworn items.`,
       proves: "The engine's own element line for this blow came right before the race's blow line of a method carrying it, so the element handler ran." }])),
   POISON: { evidence: [/^You are poisoned!$/, /^You are more poisoned!$/],
     effect: "A hit does poison damage, then adds 5 + 1d(level) turns of poison; poison stacks.",

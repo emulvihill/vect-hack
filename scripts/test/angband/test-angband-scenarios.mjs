@@ -963,24 +963,23 @@ function raceRow(kind) {
   const alike = RACES.filter((o) => o !== r && hiddenBy(o) && o.mimics === r.mimics).length; // the row cannot tell these from it
   return { kind, race, name, look: new RegExp(`^${esc(name)}(?: \\(|$)`), // "a kobold" is not "a large kobold"
     hidden, mimics: r.mimics, powers: powersOf(r), blowLines: blowLines(r),
-    effect: `Summons race ${race} of monster.txt (depth ${r.depth}) by index beside the taunting hero, who sees invisible.`,
+    effect: `Summons race ${race} of monster.txt (depth ${r.depth}) by index beside the taunting hero, who sees invisible and resists acid, electricity, fire and cold.`,
     proves: hidden ? `Hidden because ${HIDDEN[hidden]}. So Look must not name it beside the hero, and a cell beside the hero must change `
       + `with the summon to draw ${r.mimics ? `the "${r.mimics}" it mimics` : "a being on the floor's own glyph, which only the tap's being flag tells apart"}`
       + `${alike ? `, as ${alike} other camouflaged race${alike > 1 ? "s" : ""} would` : ""}; both hold again after a save and a reload from its blob.`
       : `No being is drawn beside the hero before the summon; after it the view draws one there that Look names exactly "${name}", and still does after a save and a reload from its blob.` };
 }
 
-// TIMED_INC:TAUNT's on-begin message (player_timed.txt).
-const TAUNTED = "You start aggravating your enemies!";
 async function buildBase(prep) {
   const s = await boot(null);
   await send(s, BASE);
-  if (prep) {
+  for (const [effect, line] of Object.entries(prep?.timed ?? {})) {
     const from = s.messages.length;
-    await send(s, prep.keys);
-    if (!s.messages.slice(from).includes(TAUNTED)) fail(`the taunt did not take: ${s.messages.slice(from).join(" | ") || "no messages"}`);
-    await use(s, prep.wear, await create(s, prep.wear), {});
+    await send(s, [CTRL_A, "E", "TIMED_INC", KC_ENTER, "10000", KC_ENTER, effect, KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER]);
+    if (!s.messages.slice(from).includes(line)) fail(`${effect} did not take: ${s.messages.slice(from).join(" | ") || "no messages"}`);
   }
+  for (const kind of prep?.wear ?? []) await use(s, kind, await create(s, kind), {});
+  if (prep?.carry) await create(s, prep.carry);
   return saveExit(s);
 }
 
