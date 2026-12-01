@@ -1093,9 +1093,9 @@ function checkRoster() {
 
 // Ten times the slowest row a measured sweep took (2.0 s, Staffs/Starlight).
 const ROW_DEADLINE_MS = 20_000;
-// About 5x the slowest row (22.7 s, aether vortex); a 205-230 s sweep plus four 120 s stalls in one lane fits package.json's
-// timeout 720. A child peaked at 2.07 GB in the measured runs, so eight at a time.
-const MONSTER_DEADLINE_MS = 120_000, MONSTER_LANES = 8;
+// About 5x the slowest row (40.1 s, Boldor); a 260 s sweep plus four 200 s stalls in one lane fits package.json's timeout
+// 1080. A child peaked at 1.35 GB (2.07 GB under --save) in the measured runs, so eight at a time.
+const MONSTER_DEADLINE_MS = 200_000, MONSTER_LANES = 8;
 
 /** Runs the rows in child processes, `lanes` at a time, printing each verdict as it lands; a child hung past `deadline` on a row fails it. */
 async function sweep(todo, base, lanes, deadline) {
