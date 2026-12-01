@@ -535,11 +535,18 @@ async function setup(row, base) {
 const filled = (row) => (row.proves?.includes("{distance}") && row.distance === undefined ? undefined
   : row.proves?.replace("{distance}", row.distance));
 
+const slug = (kind) => kind.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 function keep(row, blob, ext = ".vhsave") {
   if (!args.includes("--save")) return;
   const dir = new URL("../../../.scenarios/", import.meta.url);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(new URL(row.kind.toLowerCase().replace(/[^a-z]+/g, "-") + ext, dir), blob);
+  writeFileSync(new URL(slug(row.kind) + ext, dir), blob);
+}
+/** Under --save, two rows of a run must never write the same file. */
+function distinctSlugs(kinds) {
+  if (!args.includes("--save")) return;
+  const seen = new Map();
+  for (const k of kinds) if (seen.has(slug(k))) fail(`"${seen.get(slug(k))}" and "${k}" would both save as ${slug(k)}`); else seen.set(slug(k), k);
 }
 
 let selfChecked = false;
@@ -984,6 +991,7 @@ const MONSTER_DEADLINE_MS = 120_000, MONSTER_LANES = 8;
 
 /** Runs the rows in child processes, `lanes` at a time, printing each verdict as it lands; a child hung past `deadline` on a row fails it. */
 async function sweep(todo, base, lanes, deadline) {
+  distinctSlugs(todo);
   // ~7.5 MB stays behind per engine instance: 50 rows per child.
   const result = new Map(), broken = [];
   const report = (r) => { result.set(r.kind, r); console.log(said(r)); };
@@ -1082,6 +1090,7 @@ if (race) checkRoster();
 const base = await buildBase(race ? MONSTER_PREP : null);
 if (only && !race && !(await listKinds(base)).includes(only)) fail(`no kind named "${only}" in the create menus`);
 const rows = (only ? [only] : ROWS.filter((r) => !r.sweep).map((r) => r.kind)).map(rowFor);
+distinctSlugs(rows.map((r) => r.kind));
 for (const row of rows) {
   const r = { kind: row.kind, ...await attempt(row, base) };
   console.log(`${watch !== null ? "\n" : ""}${said(r)}`);
