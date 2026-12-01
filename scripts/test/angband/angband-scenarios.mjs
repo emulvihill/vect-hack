@@ -41,7 +41,10 @@ export const SPELL_TEMPLATES = {
     proves: "The beam's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
   LASH: { expect: { effects: 1 }, effect: "Whips (2 cells) or spits (3 cells) a beam of its first blow's lash type through the hero.",
     proves: "The lash's first grid is the hero's own, so at least one effect event arrives on the turn its line first appears." },
-  SUMMON: { expect: { arrived: true }, effect: "Places awake monsters of the spell's type on empty floor within 4 of the caster in its sight, or prints \"But nothing comes.\" when no eligible race exists at this depth.",
+  // A race that carries DARKNESS can unlight the room first, and a summon landing outside the hero's light is not drawn.
+  SUMMON: { expect: { arrived: true }, exempt: Object.fromEntries(["drúadan mage", "necromancer", "drúadan druid", "dúnadan of Angmar",
+    "mummified chieftain", "stiffbeard sorcerer", "Eöl, the Dark Elf", "elder vampire", "Akhorahil the Blind"]
+    .map((n) => [n, "its own DARKNESS can leave the room unlit, so a summon landing outside the hero's light is not drawn"])), effect: "Places awake monsters of the spell's type on empty floor within 4 of the caster in its sight, or prints \"But nothing comes.\" when no eligible race exists at this depth.",
     proves: "On the turn the summon line first appears, more beings are drawn within six of the hero than at its start, or the engine says \"But nothing comes.\"." },
   "TELEPORT:AWAY": { expect: { moved: true }, effect: "TELE_AWAY: teleports the hero about 100 grids (hit 100, no save).",
     proves: "The hero's map record is on another cell at the end of the turn the line first appears; the hero never moves otherwise." },
@@ -55,7 +58,8 @@ export const SPELL_TEMPLATES = {
   "MON_TIMED_INC:CHANGED": { expect: { gone: "{name}" },
     effect: "SHAPECHANGE: the caster takes one of its shapes (or a race it could summon) for 5+d10 turns, so Look names the shape.",
     proves: "On the turn the spell is first seen, no cell within six is still named for the race: Look names the shape instead.",
-    exempt: Object.fromEntries(["Maia of Manwë", "Maia of Varda"].map((n) => [n, "its shapes (elemental, vortex bases) do not exist near DL1, so it keeps its race"])) },
+    // A shape the engine cannot find (the Maiar of Manwë and Varda near DL1, the enchantress) prints this and keeps the race.
+    failed: [/^{name} shimmers for a moment\.$/] },
   WEB: { expect: { look: /^web$/ }, effect: "WEAVE: webs every trap-free floor grid within 1 of the caster (2 above spell power 40, 3 above 80), the hero's included.",
     proves: "On the turn WEAVE is first seen, Look names a cell within six \"web\", the web trap kind's own name, which none was before." },
   // The three player traps of depth 1 (trap.txt appear:1); the hero's search skill reveals each.

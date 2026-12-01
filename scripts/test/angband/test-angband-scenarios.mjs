@@ -1,6 +1,7 @@
 // Angband item scenarios (rows in angband-scenarios.mjs), each replayed from its persisted save: at every command wait the
 // view must match the TTY, every TTY bolt must arrive as an effect (a beam trail is named), and the use must take effect as
-// the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4; --sweep runs every menu kind.
+// the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4 (and, for a monster row,
+// <slug>.turns.json, each played turn's lines); --sweep runs every menu kind.
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
 // it acts, and each of its powers is observed, not fired or not exercised (the totals count a failed row's as not reached).
@@ -344,6 +345,7 @@ function snapshot(s, since) {
     near: near(s, 6),
     unseen: cells.filter((c) => c.cell.category === "unseen").length,
     inView: cells.filter((c) => c.flags & GRID_FLAG.IN_VIEW).length,
+    beings: cells.filter((c) => c.cell.category === "being" && !c.cell.hero).length,
     terrain: new Map(cells.map((c) => [at(c.x, c.y), terrainOf(c.cell)])), // under a being or item, as the view builds it
     messages: s.messages.slice(since.messages),
     effects: s.effects.length - since.effects,
@@ -351,7 +353,10 @@ function snapshot(s, since) {
 }
 
 // Each holds(value, snapshot, before); a row whose before already holds is refused.
-const drawn = (x) => x.near.filter((c) => c.cell.category === "being").length;
+// Seen monster deaths in the lines, stacked per race: "The X dies.", "N Xs die." (list-mon-message.h DIE, DESTROYED;
+// mon-msg.c get_subject); "It ..." and "N monsters ..." are unseen ones, never drawn.
+const deaths = (ms) => ms.reduce((n, m) => n + (Number(m.match(/^(\d+) (?!monsters ).+ (?:die|are destroyed)\.$/)?.[1])
+  || (/^(?!It ).+ (?:dies|is destroyed)\.$/.test(m) ? 1 : 0)), 0);
 const EXPECT = {
   appears: (re, s) => s.near.some((c) => c.d === 1 && c.cell.category === "being" && re.test(c.text ?? "")),
   look: (re, s) => s.near.some((c) => re.test(c.text ?? "")),
@@ -365,8 +370,8 @@ const EXPECT = {
   mined: (_, s, b) => [...b.terrain].some(([k, c]) => c === "wall" && s.terrain.get(k) === "floor"),
   moved: (_, s, b) => s.hero.x !== b.hero.x || s.hero.y !== b.hero.y,
   message: (re, s) => s.messages.some((m) => re.test(m)),
-  // More beings drawn within six than at the turn's start, or the engine's own line for a summon that found no race.
-  arrived: (_, s, b) => drawn(s) > drawn(b) || s.messages.includes("But nothing comes."),
+  // More beings drawn in view, counting the turn's seen deaths, than at its start, or the engine's line for a summon that found no race.
+  arrived: (_, s, b) => s.beings + deaths(s.messages) > b.beings || s.messages.includes("But nothing comes."),
 };
 const NAMED = ["hurt", "gone", "more"];
 const READS_WITH = ["appears", "look", ...NAMED];
@@ -746,6 +751,8 @@ function judge(s, row, p, before, mark) {
   const exempt = p.template.exempt?.[row.kind.slice(MONSTERS.length)];
   if (exempt) return `template skipped: ${exempt}`;
   if (!Object.keys(p.template.expect ?? {}).length) return "template skipped: it has no expectation";
+  if (p.template.failed?.map(named(RACES[row.race])).some((re) => s.messages.slice(mark.messages).some((m) => re.test(m))))
+    return "template skipped: the change failed";
   if (/Blind|Halluc/.test(status(s))) return `template skipped: the hero was ${status(s).includes("Blind") ? "blind" : "hallucinating"}`;
   const after = snapshot(s, mark);
   for (const [k, v] of Object.entries(p.template.expect)) {
@@ -881,6 +888,7 @@ function checkRoster() {
       const anchored = (res) => res.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source));
       if (table !== "SPELL_TEMPLATES" && !(t.evidence?.length && anchored(t.evidence))) fail(`${entry} needs evidence: one or more anchored patterns`);
       if (t.saved && !(table === "BLOW_EFFECTS" && anchored(t.saved))) fail(`${entry}: saved is anchored save lines, for a blow effect`);
+      if (t.failed && !anchored(t.failed)) fail(`${entry}: failed is anchored failure lines`);
       for (const n of Object.keys(t.exempt ?? {})) if (!ROSTER.includes(MONSTERS + n)) fail(`${entry} exempts "${n}", no race`);
       for (const key of Object.keys(t.expect ?? {})) if (!EXPECT[key]) fail(`${entry}: no expectation ${key}`);
     }
