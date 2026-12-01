@@ -1,7 +1,8 @@
 // Angband item scenarios (rows in angband-scenarios.mjs), each replayed from its persisted save: at every command wait the
 // view must match the TTY, every TTY bolt must arrive as an effect (a beam trail is named), and the use must take effect as
 // the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4 (and, for a monster row,
-// <slug>.turns.json, each played turn's lines), in a sweep too; --sweep runs every menu kind.
+// <slug>.prelude.json, the keys before play, and <slug>.turns.json and .keys.json, each played turn's lines and keys), in a
+// sweep too; --sweep runs every menu kind.
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
 // it acts, and each of its powers is observed, resisted, not fired or not exercised (the totals count a failed row's as not reached).
@@ -686,7 +687,9 @@ async function roster(row, base) {
       fail(`a mimic's reveal printed no "was really a monster" line: ${t.messages.slice(from).join(" | ")}`);
   }
   const home = t.level, account = await play(t, row);
-  keep(row, JSON.stringify(row.turns), ".turns.json"); // each played turn's lines, as credit() read them
+  // Each played turn's lines and keys, from its first key to the next turn's.
+  keep(row, JSON.stringify(row.turns), ".turns.json");
+  keep(row, JSON.stringify(row.keys), ".keys.json");
   keep(row, JSON.stringify(row.prelude), ".prelude.json");
   // Without See Invisible an invisible race is not drawn (mon-util.c update_mon). After play, so the ring's two game turns
   // change no row's accounting; the check is made only while the hero is on the level and the race is in view.
@@ -752,7 +755,7 @@ async function play(s, row) {
   // A templated missile that has only missed drew nothing yet: the row keeps playing for its first hit.
   const voided = new Map(); // a watch that can no longer be judged, with the reason
   const done = (p) => voided.has(p.name) || (seen.has(p.name) && !(p.template && p.miss && !judged.has(p.name)));
-  row.turns = [];
+  row.turns = [], row.keys = [];
   let turn = 0, died = false, stop = null;
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
   const answer = (line) => (/^Die\? /.test(line) ? ((died = true), "n") : null);
@@ -769,7 +772,8 @@ async function play(s, row) {
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
     else {
       turn++;
-      if (s.log) (row.prelude = s.log), (s.log = null);
+      if (turn === 1) row.prelude = s.log;
+      row.keys.push(s.log = []);
       clock = `${row.kind}: turn ${turn} of ${TURNS}`;
       const mark = { messages: s.messages.length, effects: s.effects.length };
       await send(s, [CTRL_A, "a"], answer, PLAY_KEYS); // the cure takes no game time; before is of the cured view
@@ -784,8 +788,7 @@ async function play(s, row) {
       s.frames = null;
       // A turn that ends in town shows another level, so it judges nothing.
       const away = died ? "the hero would have died" : s.level !== level ? "the hero left the level" : null;
-      row.turns.push(s.messages.slice(mark.messages));
-      const hits = credit(row, row.turns.at(-1)), sight = status(s); // the hero's state once: a cured template's cure is its own
+      const hits = credit(row, s.messages.slice(mark.messages)), sight = status(s); // the hero's state once: a cured template's cure is its own
       for (const { p, save } of hits) if (!seen.has(p.name)) seen.set(p.name, turn), save && saved.add(p.name);
       for (const p of new Set(hits.map((h) => h.p))) {
         const lines = hits.filter((h) => h.p === p).map((h) => h.line);
@@ -808,12 +811,14 @@ async function play(s, row) {
         if (Object.entries(p.watch).every(([k, v]) => EXPECT[k](typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v, after, start)))
           seen.set(p.name, turn), judged.add(p.name), notes.set(p.name, HELD);
       }
+      row.turns.push(s.messages.slice(mark.messages)); // wider than credit()'s slice: a cured template's cure is in it
       if (died) stop = `would have died at turn ${turn}`;
       else if (s.level !== level) stop = `left the level at turn ${turn}`;
     }
   }
   clock = row.kind;
-  if (s.log) (row.prelude = s.log), (s.log = null);
+  if (!turn) row.prelude = s.log;
+  s.log = null;
   for (const p of row.powers) if (p.template && seen.has(p.name) && !judged.has(p.name)) notes.set(p.name, "template skipped: the spell only ever missed");
   const account = { observed: [], notFired: [], notExercised: [], stop, resisted: [] };
   for (const p of row.powers)
