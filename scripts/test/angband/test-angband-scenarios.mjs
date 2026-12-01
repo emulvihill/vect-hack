@@ -61,6 +61,7 @@ const RACES = gamedata("monster").split("\n\n").flatMap((b) => {
   const name = b.match(/^name:(.*)$/m)?.[1], base = BASES[b.match(/^base:(.*)$/m)?.[1]], off = flagsOf(b, "flags-off");
   const depth = Number(b.match(/^depth:(\d+)/m)?.[1] ?? 0);
   return name ? [{ name, depth, power: Number(b.match(/^spell-power:(\d+)/m)?.[1] ?? depth),
+    plural: b.match(/^plural:(.*)$/m)?.[1] ?? `${name}${name.endsWith("s") ? "es" : "s"}`, // mon-desc.c plural_aux
     mimics: /^mimic:/m.test(b) ? b.match(/^glyph:(.*)$/m)?.[1] ?? base?.glyph : null,
     flags: new Set([...flagsOf(b), ...base?.flags ?? []].filter((f) => !off.includes(f))),
     spells: [...new Set(flagsOf(b, "spells").filter(Boolean))],
@@ -188,7 +189,7 @@ let live = null; // the newest session, closed when its row fails
 async function boot(blob) {
   if (blob) await stashPendingImport(VOLUMES.angband.id, blob);
   const s = live = { mirror: new Map(), hero: null, level: null, overlay: true, messages: [], effects: [],
-    frames: null, quit: null, dead: false, wait: null, wake: null, parityChecks: 0 };
+    frames: null, quit: null, dead: false, wait: null, wake: null, parityChecks: 0, flushes: 0 };
   const wake = () => s.wake?.();
   s.engine = await bootAngband({
     onEvent: (ev) => {
@@ -202,10 +203,12 @@ async function boot(blob) {
         s.frames.push({ tty: ttyBolts(s), fx: s.effects.slice(s.fxSeen), halluc: hallucinating(s) });
         s.fxSeen = s.effects.length;
       } catch (e) { s.thrown ??= e; }
+      if (ev.name === "flush") s.flushes++;
       if (ev.name !== "map") return;
       const cells = classifier.classify(ev.records);
       cells.forEach(({ x, y, cell }, i) => {
-        s.mirror.set(at(x, y), { x, y, cell, flags: ev.records[i * GRID_STRIDE + GRID.FLAGS] });
+        const old = s.mirror.get(at(x, y)), was = old && old.cell.ch !== cell.ch ? { ch: old.cell.ch, rgb: old.cell.rgb, flush: s.flushes } : old?.was;
+        s.mirror.set(at(x, y), { x, y, cell, flags: ev.records[i * GRID_STRIDE + GRID.FLAGS], was });
         if (cell.hero) s.hero = { x, y };
       });
     },
@@ -299,8 +302,8 @@ function panel(s, lax) {
 
 const status = (s) => s.engine.grid.cells[TTY_ROWS - 1].map((c) => c.ch).join("");
 const hallucinating = (s) => status(s).includes("Halluc");
-/** A TTY phantom: a race or kind glyph where the view shows terrain. */
-const phantom = (t, v) => PHANTOM.has(t.ch) && v && v.category !== "being" && v.category !== "item";
+/** A TTY phantom: a race or kind glyph where the view shows terrain or the hero (cave-map.c can give its grid one). */
+const phantom = (t, v) => PHANTOM.has(t.ch) && v && (v.hero || v.category !== "being" && v.category !== "item");
 
 /** TTY map cells the view draws differently (a blank has no colour); phantoms roll apart: the tap's are skipped, the TTY's capped while hallucinating. */
 function parity(s) {
@@ -326,7 +329,9 @@ function ttyBolts(s) {
     for (let x = COL_MAP; x <= MAP_RIGHT; x++) {
       const t = g[y][x], wx = x - o.x, wy = y - o.y, m = s.mirror.get(at(wx, wy)), v = m?.cell;
       if (m?.flags & GRID_FLAG.HALLUCINATE) continue; // the tap's own phantom, as in parity()
-      if (BOLT.includes(t.ch) && v?.ch !== t.ch) out.push({ x: wx, y: wy, ch: t.ch, rgb: t.rgb, phantom: phantom(t, v) });
+      // The TTY a frame behind the records: the glyph a record replaced since the last frame (a weapon a monster stepped onto).
+      const behind = m?.was?.flush === s.flushes && m.was.ch === t.ch && m.was.rgb === t.rgb;
+      if (BOLT.includes(t.ch) && v?.ch !== t.ch && !behind) out.push({ x: wx, y: wy, ch: t.ch, rgb: t.rgb, phantom: phantom(t, v) });
     }
   return out;
 }
@@ -883,6 +888,8 @@ function judge(s, row, p, before, mark, lines, sight) {
   if ("arrived" in p.template.expect) {
     const casters = before.near.filter((c) => row.look.test(c.text ?? ""));
     if (!casters.length) return "template skipped: Look named no caster within six of the hero at the turn's start";
+    if (leftInTurn(before, after))
+      return "template skipped: a being that was not there at the turn's start died or left in it, so the summon may not have stayed to be drawn";
     before.landing = new Set();
     for (const c of casters) {
       const crowd = (d) => [...before.names.keys()].filter((k) => k !== at(c.x, c.y) && distance(c, k) <= d + 2).length;
@@ -903,6 +910,17 @@ function judge(s, row, p, before, mark, lines, sight) {
   return HELD;
 }
 
+// A seen being dying (list-mon-message.h DIE, DESTROYED; subject from mon-msg.c get_subject) or leaving by BLINK or TPORT.
+const GONE = [/^(?:\d+ )?(?:The )?(.+?),?(?: \(offscreen\))? (?:dies|die|is destroyed|are destroyed)\.$/,
+  ...["BLINK", "TPORT"].flatMap((sp) => SPELLS[sp].levels.map((l) => l.vis)).filter(Boolean)
+    .map((t) => new RegExp(`^${esc(t).replace("\\{name\\}", "(?:The )?(.+?),?(?: \\(offscreen\\))?")}$`))];
+/** A race's name for its singular or plural subject. */
+const RACE_OF = new Map(RACES.flatMap((r) => [[r.name, r.name], [r.plural, r.name]]));
+/** A being of a race drawn nowhere at the turn's start died or left by its own spell in the turn. */
+function leftInTurn(before, after) {
+  const there = new Set([...before.names.values()].map((n) => n.replace(/^an? /, "")));
+  return after.messages.some((m) => GONE.some((re) => { const n = m.match(re)?.[1]; return n && RACE_OF.has(n) && !there.has(RACE_OF.get(n)); }));
+}
 /** Angband's distance (cave-view.c) from a cell to a cell or an at() key. */
 function distance(a, b) {
   const { x, y } = typeof b === "number" ? { x: b % 256, y: b >> 8 } : b, dy = Math.abs(a.y - y), dx = Math.abs(a.x - x);

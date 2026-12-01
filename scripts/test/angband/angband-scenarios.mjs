@@ -125,9 +125,9 @@ export const BLOW_EFFECTS = {
   BLACK_BREATH: { evidence: [/^You are overcome by the Black Breath\.$/],
     effect: "The blow does its damage, then with chance 1 in 5 starts the Black Breath for damage/10 turns (unresistable).",
     proves: "The Black Breath line followed the race's own blow line: the timer went from off to on." },
-  SHATTER: { evidence: [/^The ground shakes! The ceiling caves in!$/], expect: { darkened: true },
+  SHATTER: { evidence: [/^The ground shakes! The ceiling caves in!$/], expect: { darkened: true }, lit: true,
     effect: "A landed blow over 23 damage sets off an earthquake of radius damage/12 on the monster: grids change, and the lit room loses its light.",
-    proves: "The quake line followed the race's own blow line, and fewer cells are in view than at the turn's start, from the same cell: the quake put out the room's light." },
+    proves: "The quake line followed the race's own blow line, and fewer cells are in view than at the turn's start, from the same cell: the quake put out the room's light; no claim is made if the hero has left the cell play started on, or the turn began darker than play did." },
   // Three of the hero's eight eligible slots hold a plus, so at first about 3 in 8 landings print (effect-handler-general.c).
   DISENCHANT: { evidence: [/^Your .+ \([a-z]\) (?:was|were) disenchanted!$/],
     effect: "The blow does its damage, then picks a worn slot other than a ring, amulet or light at random; if the item there has a positive plus, a weapon or bow loses a point of to-hit and to-dam, anything else a point of to-ac (sometimes two above +5), and the line is printed.",
