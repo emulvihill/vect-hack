@@ -673,12 +673,13 @@ async function roster(row, base) {
   await send(t, [KC_ENTER]);
   check(t, "after the reload ");
   if (row.hidden) {
-    // A zero-game-time debug bolt (BOLT_AWARE, no damage) at the changed cell reveals it (project-mon.c), with no monster turn.
+    // A zero-game-time debug bolt (BOLT_AWARE, dice 0: no damage, no timer) at the changed cell reveals it (project-mon.c);
+    // MON_SLOW has wake:1 (projection.txt), so it also wakes the race, aware, at the cost of one RNG draw (mon-util.c monster_wake).
     const c = trace(t), from = t.messages.length;
     await send(t, [CTRL_A, "E", "BOLT_AWARE", KC_ENTER, "0", KC_ENTER, "MON_SLOW", KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER],
       (line) => (/^Direction/.test(line) ? DIR[`${c.x - t.hero.x},${c.y - t.hero.y}`] : null));
     const text = near(t, 1).find((n) => re.test(n.text ?? ""))?.text ?? fail(`the reveal left Look naming no "${row.name}" beside the hero; beside it: ${beings(t)}`);
-    if (!/\(unhurt\b/.test(text) || /slowed/.test(text)) fail(`the reveal touched it: Look says "${text}"`);
+    if (!/\((unhurt|undamaged)\b/.test(text) || /slowed/.test(text)) fail(`the reveal touched it: Look says "${text}"`); // undamaged: nonliving (target.c)
     if (row.mimics && !t.messages.slice(from).some((m) => /^The .+ was really a monster!$/.test(m)))
       fail(`a mimic's reveal printed no "was really a monster" line: ${t.messages.slice(from).join(" | ")}`);
   }
@@ -718,8 +719,9 @@ async function roster(row, base) {
     }
   }
   await quitNoSave(t);
-  const revealed = row.hidden ? `After the reload a zero-time debug bolt that does no harm (BOLT_AWARE) at that cell reveals it: Look then names it `
-    + `exactly "${row.name}", unhurt and not slowed, beside the hero${row.mimics ? ", after the engine's own \"… was really a monster!\" line" : ""}.` : "";
+  const revealed = row.hidden ? `After the reload a zero-time debug bolt that does no damage and sets no timer (BOLT_AWARE, dice 0) at that cell reveals it: `
+    + `Look then names it exactly "${row.name}", unhurt and not slowed, beside the hero${row.mimics ? ", after the engine's own \"… was really a monster!\" line" : ""}; `
+    + "the bolt also wakes it, so it starts play awake and aware." : "";
   const played = account.stop === "nothing to watch" ? "No power has a line to watch, so no turn is played."
     : `Then the hero stands still, cured each turn, for up to ${TURNS} turns (a turn is one stand-still command; a paralysed hero `
       + "lets several game turns pass inside one): a power is observed when the engine's own line for it, from a monster of this race, "
