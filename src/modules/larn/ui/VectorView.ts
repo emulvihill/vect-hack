@@ -65,6 +65,7 @@ export class VectorView implements LarnHandler {
   private readonly $prompt = document.getElementById("prompt")!;
   private readonly $status = document.getElementById("status")!;
   private readonly $overlay = document.getElementById("overlay")!;
+  private promptHtml = "";
   private readonly $sidebar: HTMLElement;
   private needsRecentre = true;
   private overlayActive = false;
@@ -80,7 +81,11 @@ export class VectorView implements LarnHandler {
 
     this.$sidebar = document.createElement("pre");
     this.$sidebar.id = "larn-sidebar";
+    // Kept out of page translation: redrawn on every screen change, so they would be re-translated each time.
+    this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
+    // The prompt is five term rows.
+    this.$prompt.style.whiteSpace = "pre-wrap";
 
     document.addEventListener("keydown", this.keydown);
     this.started = this.renderer.start().then(() => {
@@ -211,7 +216,9 @@ export class VectorView implements LarnHandler {
       clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
       // The scrolling prompt/message area (rows 19-23).
-      this.$prompt.innerHTML = gridRegionToHtml(this.tty, 0, ROW_MESSAGE, 80, ROW_MESSAGE_HEIGHT);
+      const prompt = gridRegionToHtml(this.tty, 0, ROW_MESSAGE, 80, ROW_MESSAGE_HEIGHT);
+      // an unchanged prompt keeps the page's translation
+      if (prompt !== this.promptHtml) this.$prompt.innerHTML = this.promptHtml = prompt;
       this.$prompt.hidden = false;
       // The botside panel (col 69, rows 0-16).
       this.$sidebar.innerHTML = gridRegionToHtml(this.tty, COL_SIDEBAR, 0, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
@@ -225,8 +232,12 @@ export class VectorView implements LarnHandler {
       // every command-boundary probe then rebuilds render targets repeatedly
       // and can leave the bloom chain saturated. Visibility hides the scene
       // without changing the renderer's drawing-buffer size.
-      this.canvas.style.visibility = this.overlayActive ? "hidden" : "";
-      this.$sidebar.hidden = this.overlayActive;
+      // The overlay shows the prompt rows itself and may cover the strip.
+      this.canvas.style.visibility = this.$prompt.style.visibility = this.overlayActive ? "hidden" : "";
+      // The panel lists timed effects only, so it is usually blank.
+      const idle = this.tty.cells.slice(0, SIDEBAR_HEIGHT)
+        .every((row) => row.slice(COL_SIDEBAR).every((c) => c.ch === " "));
+      this.$sidebar.hidden = this.overlayActive || idle;
       this.$overlay.hidden = !this.overlayActive;
       this.$overlay.innerHTML = this.overlayActive ? gridToHtml(this.tty) : "";
     };

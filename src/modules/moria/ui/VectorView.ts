@@ -47,6 +47,7 @@ export class VectorView implements MoriaHandler {
   private readonly $prompt = document.getElementById("prompt")!;
   private readonly $status = document.getElementById("status")!;
   private readonly $overlay = document.getElementById("overlay")!;
+  private promptHtml = "";
   private readonly $sidebar: HTMLElement;
   private state: MoriaSemanticState | null = null;
   private needsRecentre = true;
@@ -73,6 +74,8 @@ export class VectorView implements MoriaHandler {
 
     this.$sidebar = document.createElement("pre");
     this.$sidebar.id = "moria-sidebar";
+    // Kept out of page translation: redrawn on every screen change, so they would be re-translated each time.
+    this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
 
     document.addEventListener("keydown", this.keydown);
@@ -300,7 +303,9 @@ export class VectorView implements MoriaHandler {
       clearTimeout(timer);
       if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
 
-      this.$prompt.innerHTML = gridRegionToHtml(this.tty, 0, PROMPT_ROW, TTY_COLS, 1);
+      const prompt = gridRegionToHtml(this.tty, 0, PROMPT_ROW, TTY_COLS, 1);
+      // an unchanged prompt keeps the page's translation
+      if (prompt !== this.promptHtml) this.$prompt.innerHTML = this.promptHtml = prompt;
       this.$prompt.hidden = false;
       this.$sidebar.innerHTML = gridRegionToHtml(
         this.tty, 0, SIDEBAR_TOP, SIDEBAR_COLS, SIDEBAR_ROWS,

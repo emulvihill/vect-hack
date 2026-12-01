@@ -434,7 +434,6 @@ const GAMES = {
   larn: {
     view: "__larnView",
     query: "game=larn",
-    sidebar: "#larn-sidebar",
     state: LARN_STATE,
     settle: settleLarn,
     settleEveryStep: true,

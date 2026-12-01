@@ -36,6 +36,7 @@ export class VectorView implements AngbandHandler {
   private readonly $prompt = document.getElementById("prompt")!;
   private readonly $status = document.getElementById("status")!;
   private readonly $overlay = document.getElementById("overlay")!;
+  private promptHtml = "";
   private readonly $sidebar: HTMLElement;
   private needsRecentre = true;
   private overlayActive = false;
@@ -54,6 +55,8 @@ export class VectorView implements AngbandHandler {
 
     this.$sidebar = document.createElement("pre");
     this.$sidebar.id = "angband-sidebar";
+    // Kept out of page translation: redrawn on every screen change, so they would be re-translated each time.
+    this.$sidebar.translate = this.$status.translate = this.$overlay.translate = false;
     (canvas.parentElement ?? document.body).appendChild(this.$sidebar);
 
     document.addEventListener("keydown", this.keydown);
@@ -223,7 +226,9 @@ export class VectorView implements AngbandHandler {
       this.pending = false;
       clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
-      this.$prompt.innerHTML = gridRegionToHtml(this.tty, 0, 0, 80, ROW_TOP);
+      const prompt = gridRegionToHtml(this.tty, 0, 0, 80, ROW_TOP);
+      // an unchanged prompt keeps the page's translation
+      if (prompt !== this.promptHtml) this.$prompt.innerHTML = this.promptHtml = prompt;
       this.$prompt.hidden = false;
       this.$sidebar.innerHTML = gridRegionToHtml(
         this.tty, 0, ROW_TOP, COL_MAP, 24 - ROW_TOP - ROW_BOTTOM,
