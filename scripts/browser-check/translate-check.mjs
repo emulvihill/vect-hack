@@ -1,5 +1,6 @@
 // Page translation of the terminal panels, in a Chrome that really translates
-// (issue #23): Angband, Larn and Moria, vector view and ?view=debug.
+// (issue #23): Angband, Larn and Moria, vector view and ?view=debug, and the
+// map of NetHack's ?view=debug, which is glyphs only and has to stay as drawn.
 //
 // Chrome is started with a profile that always translates English into
 // VH_TRANSLATE_TO (default pl), so the page text goes to Google's translator.
@@ -28,7 +29,7 @@ const TRANSLATE_MS = 20000;
 
 // `steps`: each screen in turn gets its key. `keys`: after those, any screen that matches
 // gets its key. `play`: the screen that ends the birth. `effect`: keys that put something
-// in a side panel that is otherwise empty, and why they may not.
+// in a side panel that is otherwise empty.
 const GAMES = {
   angband: {
     view: "__angbandView", close: "Escape", map: { x: 13, y: 1, w: 67, h: 22 },
@@ -39,7 +40,6 @@ const GAMES = {
     view: "__larnView", close: " ", map: { x: 0, y: 0, w: 67, h: 17 },
     steps: [], keys: [[/Welcome to the game of Larn/, "Enter"]],
     play: /Spells:/, effect: ["c", "p", "r", "o"], // cast protection
-    noEffect: "the spell fails about one game in three, and a new character has one",
   },
   moria: {
     view: "__moriaView", close: "Escape", map: { x: 13, y: 1, w: 67, h: 22 },
@@ -113,10 +113,9 @@ async function settle(page) {
   }
 }
 
-async function panel(page, label, sel, { src = null, map = null, letters = false, wrap = false, absent } = {}) {
+async function panel(page, label, sel, { src = null, map = null, letters = false, wrap = false } = {}) {
   await settle(page);
   const p = await page.evaluate(PANEL, [sel, src, map]);
-  if (!p && absent) { console.log(`  --   ${label}: not checked (${absent})`); return; }
   if (!p) { check(false, `${label}: on screen`); return; }
   check(p.order && (!src || p.rows === src.length), `${label}: ${p.rows} rows, in order`);
   // a status row may wrap, and a wrapped run starts at the left edge again
@@ -179,6 +178,7 @@ const context = await chromium.launchPersistentContext(profile, {
 }).catch((error) => { console.error(`could not run: ${error.message.split("\n")[0]}`); });
 if (!context) await done(3);
 const page = context.pages()[0] ?? await context.newPage();
+const cdp = await context.newCDPSession(page);
 
 try {
   for (const [name, game] of Object.entries(GAMES)) {
@@ -194,8 +194,19 @@ try {
     }
     await panel(page, "first screen", "#overlay", { src: await source(page, game) });
     await play(page, game, name);
-    for (const key of game.effect ?? []) await press(page, game, key);
-    await panel(page, "side panel", `#${name}-sidebar`, { absent: game.noEffect });
+    // Larn's spell fails about one game in three and a new character has one: a
+    // game it failed in is deleted and another started.
+    for (let games = 1; game.effect; games++) {
+      for (const key of game.effect) await press(page, game, key);
+      await page.waitForFunction(READ_WAITING, game.view, { timeout: BOOT_MS });
+      if (games === 6 || await page.evaluate((id) => !document.getElementById(id).hidden, `${name}-sidebar`)) break;
+      await page.goto("about:blank");
+      await cdp.send("Storage.clearDataForOrigin", { origin: new URL(URL_BASE).origin, storageTypes: "all" });
+      await page.goto(`${URL_BASE}?game=${name}`);
+      await page.waitForFunction((v) => !!window[v]?.renderer, game.view, { timeout: BOOT_MS });
+      await play(page, game, name);
+    }
+    await panel(page, "side panel", `#${name}-sidebar`);
     await panel(page, "status", "#status", { wrap: true });
 
     await press(page, game, "i");
@@ -221,6 +232,30 @@ try {
     await play(page, game, `${name} text view`);
     await panel(page, "#map", "#map", { src: await source(page, game), map: game.map });
   }
+
+  console.log("nethack: text view");
+  await page.goto(`${URL_BASE}?game=nethack&view=debug`);
+  // A lawful human Valkyrie, no tutorial: each key once the screen has moved on from the last.
+  const screen = () => {
+    const [overlay, prompt, messages] = ["overlay", "prompt", "messages"].map((id) => document.getElementById(id));
+    return [overlay.hidden, prompt.hidden, overlay.querySelectorAll(".macc").length, messages.childElementCount].join();
+  };
+  let last = "true,true,0,0";
+  for (const key of ["n", "v", "h", "l", "y", "Enter", "n"]) {
+    for (const until = Date.now() + BOOT_MS; await page.evaluate(screen) === last && Date.now() < until;)
+      await page.waitForTimeout(100);
+    await page.waitForTimeout(300);
+    last = await page.evaluate(screen);
+    await page.keyboard.press(key);
+  }
+  await page.waitForFunction(() => document.getElementById("map").textContent.includes("@"), null, { timeout: BOOT_MS });
+  await page.waitForFunction(() => document.querySelector("#messages font, #status font"), null, { timeout: TRANSLATE_MS })
+    .catch(() => {});
+  const nh = await page.evaluate(() => ({
+    map: document.querySelectorAll("#map font").length,
+    around: document.querySelectorAll("#messages font, #status font").length,
+  }));
+  check(nh.around > 0 && nh.map === 0, `#map: glyphs as drawn, with ${nh.around} translated runs around it`);
 } catch (error) {
   console.error(`FAIL: ${error.message}`);
   await done(1);

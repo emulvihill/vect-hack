@@ -149,7 +149,7 @@ no GPU: lint, typecheck, `test:render` and `check:payload`.
 | `npm run check:browser` | Every vector game on WebGPU and WebGL, plus the fallbacks. |
 | `npm run check:controls` | Camera-relative controls against a live game. |
 | `npm run check:touch` | The `?touch` scheme on a 390x844 phone viewport. |
-| `npm run check:translate` | Page translation of the terminal panels in Angband, Larn and Moria, in a Google Chrome set to translate English into Polish (`VH_TRANSLATE_TO` picks another language). Not part of `check:gates`: it needs Google Chrome and the network, and the page text goes to Google's translator. |
+| `npm run check:translate` | Page translation of the terminal panels in Angband, Larn and Moria, and of the map in NetHack's text view, in a Google Chrome set to translate English into Polish (`VH_TRANSLATE_TO` picks another language). Not part of `check:gates`: it needs Google Chrome and the network, and the page text goes to Google's translator. |
 | `npm run check:angband-borg` | Ten minutes of unattended Angband borg play, measured over as many games as that takes, at most 20: when the borg's character dies, a new game carries on the count, and each game's boot adds to the wall time. Fails below 120 s of play. |
 
 None of these is part of `npm test`. Run alone, every gate but
