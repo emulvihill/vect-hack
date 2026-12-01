@@ -61,9 +61,10 @@ export const SPELL_TEMPLATES = {
     // A shape the engine cannot find (the Maiar of Manwë and Varda near DL1, the enchantress) prints this and keeps the race.
     failed: [/^{name} shimmers for a moment\.$/] },
   // DARKNESS blinds this hero every time: cured lets the turn be judged from the view after a zero-time cure.
-  DARKEN_AREA: { expect: { darkened: true }, cured: true,
+  // lit: a room something darkened before this cast (an unseen earlier one) has nothing left to show.
+  DARKEN_AREA: { expect: { darkened: true }, cured: true, lit: true,
     effect: "DARKNESS: unlights the hero's room and casts a weak dark ball on the hero, which blinds a hero without dark resistance.",
-    proves: "On the turn DARKNESS is first seen, with the blindness cured at no game time, fewer cells are in view than at the turn's start." },
+    proves: "On the turn DARKNESS is first seen, with the blindness cured at no game time, fewer cells are in view than at the turn's start; no claim is made if the turn began darker than play did." },
   WEB: { expect: { look: /^web$/ }, effect: "WEAVE: webs every trap-free floor grid within 1 of the caster (2 above spell power 40, 3 above 80), the hero's included.",
     proves: "On the turn WEAVE is first seen, Look names a cell within six \"web\", the web trap kind's own name, which none was before." },
   // The three player traps of depth 1 (trap.txt appear:1); the hero's search skill reveals each.

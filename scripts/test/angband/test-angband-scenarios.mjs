@@ -734,7 +734,7 @@ async function play(s, row) {
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
   const answer = (line) => (/^Die\? /.test(line) ? ((died = true), "n") : null);
   if (!stop && watched.length) await wizard(s);
-  const start = row.powers.some((p) => p.watch) ? snapshot(s, { messages: s.messages.length, effects: s.effects.length }) : null;
+  const start = row.powers.some((p) => p.watch || p.template?.lit) ? snapshot(s, { messages: s.messages.length, effects: s.effects.length }) : null;
   while (!stop) {
     if (watched.every(done)) stop = turn ? `all seen at turn ${turn}` : "nothing to watch";
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
@@ -763,7 +763,9 @@ async function play(s, row) {
         judged.add(p.name);
         // A cured template is judged from the view after a zero-time cure (the view is recomputed at that command wait).
         if (!away && p.template.cured && /Blind/.test(status(s))) await send(s, [CTRL_A, "a"], answer, PLAY_KEYS);
-        const note = away ? `template skipped: ${away}` : judge(s, row, p, before, mark, lines);
+        // A lit template makes no claim once something has darkened the room since play began (judged on the cured before-view).
+        const note = away ? `template skipped: ${away}` : p.template.lit && before.inView < start.inView
+          ? "template skipped: the room was already darker than at the start of play" : judge(s, row, p, before, mark, lines);
         notes.set(p.name, turn === seen.get(p.name) ? note : `${note} at its first hit, turn ${turn}`);
       }
       // A flag with no line of its own is watched: judged each clear turn against the start of play, seen the first turn it holds.
@@ -950,10 +952,10 @@ function checkRoster() {
       if (table === "STRUCTURAL") continue;
       if (typeof t.effect !== "string" || typeof t.proves !== "string") fail(`${entry} needs an effect and a proves sentence`);
       const anchored = (res) => Array.isArray(res) && res.every((re) => re instanceof RegExp && /^\^.*\$$/.test(re.source));
-      const fields = ["effect", "proves", "expect", "exempt", "failed", "cured", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"],
+      const fields = ["effect", "proves", "expect", "exempt", "failed", "cured", "lit", ...table === "SPELL_TEMPLATES" ? [] : ["evidence"],
         ...table === "BLOW_EFFECTS" ? ["saved", "leads"] : [], ...table === "FLAG_TEMPLATES" ? ["watch"] : []];
       for (const f of Object.keys(t)) if (!fields.includes(f)) fail(`${entry}: unknown field ${f}`);
-      for (const f of ["leads", "cured"]) if (f in t && typeof t[f] !== "boolean") fail(`${entry}: ${f} is true or false`);
+      for (const f of ["leads", "cured", "lit"]) if (f in t && typeof t[f] !== "boolean") fail(`${entry}: ${f} is true or false`);
       if (table !== "SPELL_TEMPLATES" && !t.watch && !(t.evidence?.length && anchored(t.evidence))) fail(`${entry} needs evidence: one or more anchored patterns`);
       if (t.watch && (t.evidence || !Object.keys(t.watch).length)) fail(`${entry}: a watch takes the place of evidence`);
       for (const k of Object.keys(t.watch ?? {})) if (EXPECT[k]?.length !== 3) fail(`${entry}: watch key ${k} must compare with the start of play`);
@@ -1038,7 +1040,7 @@ if (args.includes("--sweep") && args[args.indexOf("--sweep") + 1] === "monsters"
   console.log(`powers: observed ${split(accounts.flatMap((a) => a.observed.map(([p]) => p)))}, resisted ${split(accounts.flatMap((a) => a.resisted.map(([p]) => p)))}, `
     + `not fired ${split(accounts.flatMap((a) => a.notFired))}, `
     + `not exercised ${split(unexercised.map(([p]) => p))}, not reached ${unreached.length ? `${split(unreached)} (its row failed)` : 0}`);
-  console.log(`not exercised: ${tally(unexercised.map(([, why]) => why))}`);
+  console.log(`not exercised: ${Object.entries(Object.groupBy(unexercised, ([, why]) => why)).map(([why, v]) => `${v.length}: ${why}`).join(" | ")}`);
   console.log(`stops: ${tally(accounts.map((a) => a.stop.replace(/ at turn \d+$/, "")))}`);
   console.log(`${todo.filter((k) => result.get(k).account?.notFired.length).length} rows NOT FIRED`);
   const bad = todo.length - passed.length;
