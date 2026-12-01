@@ -1,12 +1,13 @@
 // Replays monster rows of test-angband-scenarios.mjs in the 3D client at a watchable pace: each row's blob (--save) goes in
 // through F4, then the test's own keys, one hero turn per --pace ms, under a caption of the powers the test credited. Each
 // turn's engine lines must equal the test's (its .turns.json); the first that does not is "replay diverged at turn N" and
-// fails the row. Needs a dev server.
+// fails the row. The test is skipped while the row's .scenarios files are newer than all it rests on (delete them to force a
+// run). Needs a dev server.
 //   node scripts/test/angband/watch-angband-scenarios.mjs --only "Monsters/kobold shaman" [--only …] [--pace 100]
 //     [--url http://localhost:5173/] [--record <dir>]   (--record: headless, one .webm; else headed if a display exists)
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 
 const USAGE = 'usage: watch-angband-scenarios.mjs --only "Monsters/<race>" [--only …] [--pace ms] [--url u] [--record dir]';
@@ -35,20 +36,47 @@ const TURN = [ctrl("a"), { key: "a" }, { key: "," }]; // the test's play(): cure
 const REFUSED = /not a save this can load|is an? \w+ save; this is|^Could not |Left your current game alone|save menu failed/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
-/** Runs the row with --save; its account: the turns' messages from its log, the powers credited per turn, the line and stop. */
+/** Every file a row's outcome rests on: the driver's local imports, transitively (the rows file, the play harness, the src
+ *  modules, the engine's JS), the engine's wasm and data, and the gamedata the driver parses. */
+function inputs() {
+  const seen = new Set(), walk = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    for (const [, spec] of readFileSync(file, "utf8").matchAll(/(?:import|from)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) {
+      const p = fileURLToPath(new URL(spec, pathToFileURL(file)));
+      walk(existsSync(p) ? p : `${p}.ts`);
+    }
+  };
+  walk(DRIVER);
+  const engine = fileURLToPath(new URL("../../../public/modules/angband/", import.meta.url));
+  const data = fileURLToPath(new URL("../../../external/angband/lib/gamedata/", import.meta.url));
+  return [...seen, `${engine}angband.wasm`, `${engine}angband.data`, ...readdirSync(data).map((f) => data + f)];
+}
+const mtime = (file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+let newest = null;
+
+/** The row's account: the turns' messages from its log, the powers credited per turn, the line and stop. Reused from
+ *  .scenarios when its blob, log and account line are all newer than every input; otherwise the test runs with --save. */
 function testRow(row) {
-  rmSync(scenario(row, "turns.json"), { force: true }); // never a stale log
-  let out;
-  try {
-    out = execFileSync(process.execPath, [DRIVER, "--only", row, "--save"],
-      { encoding: "utf8", stdio: "pipe", timeout: DRIVER_MS, killSignal: "SIGKILL" });
-  } catch (e) {
-    return { error: e.code === "ETIMEDOUT" ? `the test ran past ${DRIVER_MS / 1000} s`
-      : e.signal ? `the test was killed by ${e.signal}`
-      : `the test failed: ${e.stdout?.split("\n").find((l) => l.startsWith(row)) ?? e.message}` };
+  const kept = ["vhsave", "turns.json", "account.txt"].map((e) => scenario(row, e));
+  newest ??= Math.max(...inputs().map((f) => mtime(f) ?? Infinity));
+  const cached = Math.min(...kept.map((f) => mtime(f) ?? -Infinity)) > newest;
+  let line;
+  if (cached) line = readFileSync(kept[2], "utf8").trim();
+  else {
+    for (const f of kept.slice(1)) rmSync(f, { force: true }); // never a stale log or account
+    let out;
+    try {
+      out = execFileSync(process.execPath, [DRIVER, "--only", row, "--save"],
+        { encoding: "utf8", stdio: "pipe", timeout: DRIVER_MS, killSignal: "SIGKILL" });
+    } catch (e) {
+      return { error: e.code === "ETIMEDOUT" ? `the test ran past ${DRIVER_MS / 1000} s`
+        : e.signal ? `the test was killed by ${e.signal}`
+        : `the test failed: ${e.stdout?.split("\n").find((l) => l.startsWith(row)) ?? e.message}` };
+    }
+    line = out.split("\n").find((l) => l.startsWith("  observed: "))?.trim();
+    if (!line) return { error: "the test printed no observed: line" };
   }
-  const line = out.split("\n").find((l) => l.startsWith("  observed: "))?.trim();
-  if (!line) return { error: "the test printed no observed: line" };
   const m = line.match(/^observed: (.*?); not fired: .*; stop: ([^;]*); resisted: ([^;]*)$/);
   if (!m) return { error: `the test's account line did not parse: ${line}` };
   const powers = new Map();
@@ -62,7 +90,8 @@ function testRow(row) {
   }
   if (!Array.isArray(turns) || !turns.every(Array.isArray)) return { error: "the test's turn log is not an array of turns" };
   if (Math.max(0, ...powers.keys()) > turns.length) return { error: `the test credits powers past the ${turns.length} turns its log holds` };
-  return { line, stop: m[2], powers, turns };
+  if (!cached) writeFileSync(kept[2], `${line}\n`); // last, so a whole cache is newer than the log it describes
+  return { line, stop: m[2], powers, turns, cached };
 }
 
 // In the page: wraps the view as main.ts publishes it (always forwarding) to log messages and notices, mirror the TTY's top
@@ -200,7 +229,7 @@ console.log(`backend ${await page.waitForFunction(() => window.__watch.parked &&
 let failed = 0;
 for (const row of ROWS) {
   const acct = testRow(row);
-  console.log(`${row}: ${acct.line ?? acct.error}${RECORD ? ` (video at ${((Date.now() - opened) / 1000).toFixed(1)} s)` : ""}`);
+  console.log(`${row}: ${acct.line ?? acct.error}${acct.cached ? " (cached)" : ""}${RECORD ? ` (video at ${((Date.now() - opened) / 1000).toFixed(1)} s)` : ""}`);
   pageErrors = [];
   const why = acct.error ?? await watch(page, row, acct).catch((e) => `the replay broke: ${e.message.split("\n")[0]}`);
   console.log(`  ${why ?? `replay matched the test's ${acct.turns.flat().length} lines over ${acct.turns.length} turns`}`);
