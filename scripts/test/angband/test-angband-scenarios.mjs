@@ -247,16 +247,17 @@ async function send(s, keys, answer = () => null, limit = 50) {
         await new Promise((r) => setTimeout(r, watch));
       }
     }
-    const line = top(s);
+    const line = top(s), more = line.includes("-more-");
     let key;
-    if (line.includes("-more-")) key = KC_ENTER;
+    if (more) key = KC_ENTER;
     else if (queue.length) key = queue.shift();
     else if (s.wait.cmd) return;
     else key = answer(line, s) ?? fail(`no answer for the prompt "${line}":\n${s.engine.grid.toText()}`);
     if (n <= 0) fail(`still at "${line}" after ${limit} keys`);
-    const { resolve } = s.wait;
+    const { resolve } = s.wait, code = typeof key === "number" ? key : key.codePointAt(0);
     s.wait = null;
-    resolve({ code: typeof key === "number" ? key : key.codePointAt(0), mods: 0 });
+    if (s.log && !more) s.log.push(code); // the keys a replay must send; it answers -more- itself
+    resolve({ code, mods: 0 });
   }
 }
 
@@ -668,6 +669,7 @@ async function roster(row, base) {
   const blob = await saveExit(s);
   keep(row, blob);
   const t = await boot(blob);
+  t.log = []; // the prelude: every key from the load to the first played turn
   await send(t, [KC_ENTER]);
   check(t, "after the reload ");
   if (row.hidden) {
@@ -681,7 +683,8 @@ async function roster(row, base) {
       fail(`a mimic's reveal printed no "was really a monster" line: ${t.messages.slice(from).join(" | ")}`);
   }
   const home = t.level, account = await play(t, row);
-  keep(row, JSON.stringify(row.turns), ".turns.json");
+  keep(row, JSON.stringify(row.turns), ".turns.json"); // each played turn's lines, as credit() read them
+  keep(row, JSON.stringify(row.prelude), ".prelude.json");
   // Without See Invisible an invisible race is not drawn (mon-util.c update_mon). After play, so the ring's two game turns
   // change no row's accounting; the check is made only while the hero is on the level and the race is in view.
   const named = (s) => near(s, MAX_RANGE).some((c) => re.test(c.text ?? ""));
@@ -705,7 +708,7 @@ async function roster(row, base) {
         : named(t) ? "After play, with the Ring of See Invisible taken off (a real command), no being is drawn on the cells it held and Look names it on no cell; worn again, Look names it again."
         : "After play the Ring of See Invisible came off and on, but the race left the view in those turns, so its absence proves nothing.";
     }
-  } // each played turn's lines, as credit() read them
+  }
   await quitNoSave(t);
   const revealed = row.hidden ? `After the reload a zero-time debug bolt that does no harm (BOLT_AWARE) at that cell reveals it: Look then names it `
     + `exactly "${row.name}", unhurt and not slowed, beside the hero${row.mimics ? ", after the engine's own \"… was really a monster!\" line" : ""}.` : "";
@@ -747,6 +750,7 @@ async function play(s, row) {
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
     else {
       turn++;
+      if (s.log) (row.prelude = s.log), (s.log = null);
       clock = `${row.kind}: turn ${turn} of ${TURNS}`;
       const mark = { messages: s.messages.length, effects: s.effects.length };
       await send(s, [CTRL_A, "a"], answer, PLAY_KEYS); // the cure takes no game time; before is of the cured view
@@ -786,6 +790,7 @@ async function play(s, row) {
     }
   }
   clock = row.kind;
+  if (s.log) (row.prelude = s.log), (s.log = null);
   for (const p of row.powers) if (p.template && seen.has(p.name) && !judged.has(p.name)) notes.set(p.name, "template skipped: the spell only ever missed");
   const account = { observed: [], notFired: [], notExercised: [], stop, resisted: [] };
   for (const p of row.powers)
