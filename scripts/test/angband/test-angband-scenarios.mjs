@@ -696,17 +696,25 @@ async function roster(row, base) {
         ? letters(t).find(([, , x]) => x.includes("See Invisible"))?.[1] ?? fail(`no ring at "${l}"`) : null), PLAY_KEYS);
       if (t.level === home && !t.messages.slice(from).some((m) => line.test(m))) fail(`"${key}" did not move the ring: ${t.messages.slice(from).join(" | ")}`);
     };
+    const clear = () => !/Blind|Halluc/.test(status(t)); // a blind or hallucinating hero's Look names nothing
+    const died = "The hero would have died while the Ring of See Invisible was off, so that check stopped there.";
+    await send(t, [CTRL_A, "a"]); // a zero-time cure: play may end on a blind turn
     if (t.level !== home || !named(t)) ringed = "After play the hero was off the level or the race out of view, so the Ring of See Invisible stayed on.";
     else {
       await wizard(t);
-      const cells = near(t, MAX_RANGE).filter((c) => re.test(c.text ?? "")).map((c) => at(c.x, c.y));
+      const held = new Set(near(t, MAX_RANGE).filter((c) => re.test(c.text ?? "")).map((c) => at(c.x, c.y)));
       await ring("t", /^You were wearing a Ring of See Invisible/);
-      if (t.level === home && (cells.some((k) => t.mirror.get(k)?.cell.category === "being") || named(t)))
-        fail(`without See Invisible it is still drawn or named: ${near(t, MAX_RANGE).filter((c) => re.test(c.text ?? "")).map((c) => c.text).join(", ") || "a being on its cell"}`);
-      if (t.level === home) await ring("w", /^You are wearing a Ring of See Invisible/);
-      ringed = t.level !== home ? "The hero would have died while the Ring of See Invisible was off, so that check stopped there."
-        : named(t) ? "After play, with the Ring of See Invisible taken off (a real command), no being is drawn on the cells it held and Look names it on no cell; worn again, Look names it again."
-        : "After play the Ring of See Invisible came off and on, but the race left the view in those turns, so its absence proves nothing.";
+      if (t.level !== home) ringed = died;
+      else if (!clear()) ringed = "The hero was blind or hallucinating with the Ring of See Invisible off, so nothing is claimed.";
+      else {
+        // Named as the race anywhere, or an undescribable being on a cell it held: either is the race still seen.
+        const still = near(t, MAX_RANGE).filter((c) => re.test(c.text ?? "") || (held.has(at(c.x, c.y)) && c.cell.category === "being" && !c.text));
+        if (still.length) fail(`without See Invisible it is still drawn or named: ${still.map((c) => c.text ?? "an undescribed being on its cell").join(", ")}`);
+        await ring("w", /^You are wearing a Ring of See Invisible/);
+        ringed = t.level !== home ? died : !clear() ? "With the Ring of See Invisible back on the hero was blind or hallucinating, so nothing is claimed."
+          : named(t) ? "After play, with the Ring of See Invisible taken off (a real command), Look names it on no cell and no cell it held shows a being Look cannot describe; worn again, Look names it again."
+          : "Worn again, the Ring of See Invisible let Look name the race on no cell, so nothing is claimed.";
+      }
     }
   }
   await quitNoSave(t);
