@@ -42,7 +42,6 @@ const scenario = (row, ext) => fileURLToPath(new URL(`../../../.scenarios/${slug
 const VIEWPORT = { width: 1280, height: 800 };
 const CHROMIUM_ARGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan"]; // the render gates'
 const ctrl = (key) => ({ key, ctrlKey: true });
-const TURN = [ctrl("a"), { key: "a" }, { key: "," }]; // the test's play(): cure-all, then stand still
 // saveUpload.ts's and persistFs.ts's words for an import that did not happen.
 const REFUSED = /not a save this can load|is an? \w+ save; this is|^Could not |Left your current game alone|save menu failed/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
@@ -69,11 +68,11 @@ const mtime = (file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs;
 let listed = null; // the list, not its mtimes: an input edited mid-run must make the next row cold
 let child = null; // the running test, killed on SIGINT/SIGTERM
 
-/** The row's account: the turns' messages from its log, its prelude keys, the powers credited per turn, the line and stop.
- *  Reused from .scenarios when its blob, log, prelude and account line are all newer than every input; otherwise the test
- *  runs with --save. */
+/** The row's account: the turns' messages from its log, its prelude and per-turn keys, the powers credited per turn, the line
+ *  and stop. Reused from .scenarios when its blob, log, prelude, turn keys and account line are all newer than every input;
+ *  otherwise the test runs with --save. */
 async function testRow(row) {
-  const kept = ["vhsave", "turns.json", "prelude.json", "account.txt"].map((e) => scenario(row, e));
+  const kept = ["vhsave", "turns.json", "prelude.json", "keys.json", "account.txt"].map((e) => scenario(row, e));
   try {
     listed ??= inputs();
   } catch (e) {
@@ -82,7 +81,7 @@ async function testRow(row) {
   const newest = Math.max(...listed.map((f) => mtime(f) ?? Infinity));
   if (Math.min(...kept.map((f) => mtime(f) ?? -Infinity)) > newest) {
     let line = "";
-    try { line = readFileSync(kept[3], "utf8").trim(); } catch { /* gone since the stat: discarded below */ }
+    try { line = readFileSync(kept[4], "utf8").trim(); } catch { /* gone since the stat: discarded below */ }
     const acct = account(row, line);
     if (!acct.error) return { ...acct, cached: true };
     console.log(`${row}: cache discarded (${acct.error}), running the test`);
@@ -99,7 +98,7 @@ async function testRow(row) {
   const line = out.split("\n").find((l) => l.startsWith("  observed: "))?.trim();
   if (!line) return { error: "the test printed no observed: line" };
   const acct = account(row, line);
-  if (!acct.error) writeFileSync(kept[3], `${line}\n`); // last, so a whole cache is newer than the files it describes
+  if (!acct.error) writeFileSync(kept[4], `${line}\n`); // last, so a whole cache is newer than the files it describes
   return acct;
 }
 
@@ -131,12 +130,22 @@ function account(row, line) {
     return { error: `no prelude from the test: ${e.message}` };
   }
   if (!Array.isArray(codes) || !codes.every(Number.isInteger)) return { error: "the test's prelude is not an array of key codes" };
-  const prelude = codes.map(keyFor), bad = codes.find((_, i) => !prelude[i]);
-  if (bad !== undefined) return { error: `prelude key ${bad} has no keyboard form` };
+  let turnCodes;
+  try {
+    turnCodes = JSON.parse(readFileSync(scenario(row, "keys.json"), "utf8"));
+  } catch (e) {
+    return { error: `no turn keys from the test: ${e.message}` };
+  }
+  if (!Array.isArray(turnCodes) || !turnCodes.every((t) => Array.isArray(t) && t.every(Number.isInteger)))
+    return { error: "the test's turn keys are not an array of key-code arrays" };
+  if (turnCodes.length !== turns.length) return { error: `the test recorded keys for ${turnCodes.length} turns and lines for ${turns.length}` };
+  const bad = [codes, ...turnCodes].flat().find((c) => !keyFor(c));
+  if (bad !== undefined) return { error: `recorded key ${bad} has no keyboard form` };
+  const prelude = codes.map(keyFor), keys = turnCodes.map((t) => t.map(keyFor));
   // The hero's full name, from the savefile's own description record (save.c wr_description: "<name>, L50 …" or "<name>, dead").
   const hero = new TextDecoder().decode(readFileSync(scenario(row, "vhsave"))).match(/description\0[^]*?([^\0]{1,32}), (?:L\d+ |dead )/)?.[1];
   if (!hero) return { error: "the saved game names no hero" };
-  return { line, stop: m[2], powers, turns, prelude, hero };
+  return { line, stop: m[2], powers, turns, prelude, keys, hero };
 }
 
 // In the page: wraps the view as main.ts publishes it (always forwarding) to log messages and notices, mirror the TTY's top
@@ -171,19 +180,17 @@ const OBSERVE = () => {
     w.parked = w.onPark = null;
     (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
   };
-  // prelude: the queue is the test's recorded answers, so it answers every prompt and nothing else may.
-  w.send = async (queue, prelude = false) => {
+  // The queue is the test's recorded keys for a prelude or a turn, so it answers every prompt and nothing else may.
+  w.send = async (queue) => {
     const from = w.messages.length, keyed = [], done = (r) => ({ messages: w.messages.slice(from), keyed, ...r });
-    const stuck = (why) => done({ stuck: queue.length && prelude ? `${why}, with ${queue.length} recorded prelude keys left` : why });
+    const stuck = (why) => done({ stuck: queue.length ? `${why}, with ${queue.length} recorded keys left` : why });
     for (let n = 0; n < 1000; n++) {
       if (!await parked()) return stuck("no key wait for 30 s");
       const line = w.top.join("").trim();
       if (line.includes("-more-")) press({ key: "Enter" });
       else if (queue.length) keyed.push(w.messages.length - from), press(queue.shift()); // where each key's lines start
       else if (w.parked.cmd) return done({});
-      else if (prelude) return done({ stuck: `the prelude ran out at "${line}"` });
-      else if (/^Die\? /.test(line)) press({ key: "n" }); // wizard mode cheats death
-      else return done({ stuck: `no answer for "${line}"` });
+      else return done({ stuck: `the recorded keys ran out at "${line}"` });
     }
     return stuck("1000 keys in one turn");
   };
@@ -238,13 +245,13 @@ async function watch(page, row, acct) {
   const failure = () => why && `${turn ? `replay diverged at turn ${turn}` : "the replay could not start"}: ${why}`;
   const caption = () => page.evaluate(([t, b]) => window.__watch.caption(t, b), [[title, `turn ${turn}/${want.length}   (test: ${acct.stop})`,
     ...fired, latest && `> ${latest}`, failure()].filter(Boolean).join("\n"), Boolean(why)]).catch(() => {}); // a page mid-reload has none
-  const send = (keys, prelude = false) => page.evaluate(([k, p]) => window.__watch.send(k, p), [keys, prelude]);
+  const send = (keys) => page.evaluate((k) => window.__watch.send(k), keys);
   const thrown = () => pageErrors[0] && `the page threw: ${pageErrors[0]}`;
   await caption(); // this row's, before the import: a refused one stays on the same page
   why = await load(page, row) ?? (pageErrors[0] ? `the page threw during the import: ${pageErrors[0]}` : null);
   // The keys the test gave the engine between the load and its first turn (Enter, Ctrl-W, a reveal), -more- answered here.
   if (!why) {
-    const r = await send(acct.prelude, true);
+    const r = await send(acct.prelude);
     why = r.stuck ?? null;
     const said = r.messages.slice(r.keyed[1] ?? Infinity).filter((m) => m !== "Wizard mode on."); // past the load's Enter: a reveal's lines
     if (said.length) fired.push(`before turn 1: ${said.map((m) => JSON.stringify(m)).join(" ")}`), console.log(`  ${fired.at(-1)}`);
@@ -260,7 +267,7 @@ async function watch(page, row, acct) {
     const t0 = Date.now();
     turn++;
     await caption();
-    const r = await send([...TURN]), test = want[turn - 1], got = r.messages;
+    const r = await send(acct.keys[turn - 1]), test = want[turn - 1], got = r.messages;
     const k = [...Array(Math.max(test.length, got.length)).keys()].find((k) => test[k] !== got[k]);
     const quote = (m) => (m === undefined ? "(no line)" : JSON.stringify(m));
     why = thrown() ?? r.stuck ?? (k === undefined ? null : `line ${k + 1} is ${quote(test[k])} in the test, ${quote(got[k])} in the replay`);
