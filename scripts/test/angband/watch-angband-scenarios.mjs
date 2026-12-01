@@ -123,13 +123,16 @@ function account(row, line) {
   }
   if (!Array.isArray(turns) || !turns.every(Array.isArray)) return { error: "the test's turn log is not an array of turns" };
   if (Math.max(0, ...powers.keys()) > turns.length) return { error: `the test credits powers past the ${turns.length} turns its log holds` };
-  let codes;
+  let pre;
   try {
-    codes = JSON.parse(readFileSync(scenario(row, "prelude.json"), "utf8"));
+    pre = JSON.parse(readFileSync(scenario(row, "prelude.json"), "utf8"));
   } catch (e) {
     return { error: `no prelude from the test: ${e.message}` };
   }
-  if (!Array.isArray(codes) || !codes.every(Number.isInteger)) return { error: "the test's prelude is not an array of key codes" };
+  // { keys, lines }: an array is the old format, from before the lines were recorded, so the cache is stale.
+  const codes = pre?.keys, preludeLines = pre?.lines;
+  if (!Array.isArray(codes) || !codes.every(Number.isInteger) || !Array.isArray(preludeLines) || !preludeLines.every((l) => typeof l === "string"))
+    return { error: "the test's prelude is not { keys: [codes], lines: [strings] }" };
   let turnCodes;
   try {
     turnCodes = JSON.parse(readFileSync(scenario(row, "keys.json"), "utf8"));
@@ -145,7 +148,7 @@ function account(row, line) {
   // The hero's full name, from the savefile's own description record (save.c wr_description: "<name>, L50 …" or "<name>, dead").
   const hero = new TextDecoder().decode(readFileSync(scenario(row, "vhsave"))).match(/description\0[^]*?([^\0]{1,32}), (?:L\d+ |dead )/)?.[1];
   if (!hero) return { error: "the saved game names no hero" };
-  return { line, stop: m[2], powers, turns, prelude, keys, hero };
+  return { line, stop: m[2], powers, turns, prelude, preludeLines, keys, hero };
 }
 
 // In the page: wraps the view as main.ts publishes it (always forwarding) to log messages and notices, mirror the TTY's top
@@ -182,13 +185,13 @@ const OBSERVE = () => {
   };
   // The queue is the test's recorded keys for a prelude or a turn, so it answers every prompt and nothing else may.
   w.send = async (queue) => {
-    const from = w.messages.length, keyed = [], done = (r) => ({ messages: w.messages.slice(from), keyed, ...r });
+    const from = w.messages.length, done = (r) => ({ messages: w.messages.slice(from), ...r });
     const stuck = (why) => done({ stuck: queue.length ? `${why}, with ${queue.length} recorded keys left` : why });
     for (let n = 0; n < 1000; n++) {
       if (!await parked()) return stuck("no key wait for 30 s");
       const line = w.top.join("").trim();
       if (line.includes("-more-")) press({ key: "Enter" });
-      else if (queue.length) keyed.push(w.messages.length - from), press(queue.shift()); // where each key's lines start
+      else if (queue.length) press(queue.shift());
       else if (w.parked.cmd) return done({});
       else return done({ stuck: `the recorded keys ran out at "${line}"` });
     }
@@ -238,25 +241,31 @@ async function load(page, row) {
 
 const titleOf = (row, acct) => `${acct.hero} versus ${row.slice("Monsters/".length)}`;
 
-/** Plays the test's turns; returns null, or why the replay diverged. */
+const quote = (m) => (m === undefined ? "(no line)" : JSON.stringify(m));
+/** The first line where the replay's differ from the test's, said, or null. */
+function differ(test, got) {
+  const k = [...Array(Math.max(test.length, got.length)).keys()].find((k) => test[k] !== got[k]);
+  return k === undefined ? null : `line ${k + 1} is ${quote(test[k])} in the test, ${quote(got[k])} in the replay`;
+}
+
+/** Plays the test's prelude and turns, each compared line for line; why is null on a match, compared counts the lines. */
 async function watch(page, row, acct) {
   const want = acct.turns, fired = [], title = titleOf(row, acct);
-  let turn = 0, latest = "", why = null;
-  const failure = () => why && `${turn ? `replay diverged at turn ${turn}` : "the replay could not start"}: ${why}`;
+  let turn = 0, latest = "", why = null, where = "the replay could not start";
+  const failure = () => why && `${where}: ${why}`;
   const caption = () => page.evaluate(([t, b]) => window.__watch.caption(t, b), [[title, `turn ${turn}/${want.length}   (test: ${acct.stop})`,
     ...fired, latest && `> ${latest}`, failure()].filter(Boolean).join("\n"), Boolean(why)]).catch(() => {}); // a page mid-reload has none
   const send = (keys) => page.evaluate((k) => window.__watch.send(k), keys);
   const thrown = () => pageErrors[0] && `the page threw: ${pageErrors[0]}`;
   await caption(); // this row's, before the import: a refused one stays on the same page
   why = await load(page, row) ?? (pageErrors[0] ? `the page threw during the import: ${pageErrors[0]}` : null);
-  // The keys the test gave the engine between the load and its first turn (Enter, Ctrl-W, a reveal), -more- answered here.
+  // The keys the test gave the engine between the load and its first turn (Enter, Ctrl-W, a reveal), compared like a turn.
   if (!why) {
+    where = "replay diverged before turn 1";
     const r = await send(acct.prelude);
-    why = r.stuck ?? null;
-    const said = r.messages.slice(r.keyed[1] ?? Infinity).filter((m) => m !== "Wizard mode on."); // past the load's Enter: a reveal's lines
-    if (said.length) fired.push(`before turn 1: ${said.map((m) => JSON.stringify(m)).join(" ")}`), console.log(`  ${fired.at(-1)}`);
+    why = thrown() ?? r.stuck ?? differ(acct.preludeLines, r.messages);
+    latest = r.messages.at(-1) ?? "";
   }
-  why ??= thrown();
   await caption();
   if (!why && RANDOM) { // over the summoned race, before its first turn
     await page.evaluate((t) => window.__watch.title(t), title);
@@ -266,11 +275,10 @@ async function watch(page, row, acct) {
   while (!why && turn < want.length) {
     const t0 = Date.now();
     turn++;
+    where = `replay diverged at turn ${turn}`;
     await caption();
-    const r = await send(acct.keys[turn - 1]), test = want[turn - 1], got = r.messages;
-    const k = [...Array(Math.max(test.length, got.length)).keys()].find((k) => test[k] !== got[k]);
-    const quote = (m) => (m === undefined ? "(no line)" : JSON.stringify(m));
-    why = thrown() ?? r.stuck ?? (k === undefined ? null : `line ${k + 1} is ${quote(test[k])} in the test, ${quote(got[k])} in the replay`);
+    const r = await send(acct.keys[turn - 1]);
+    why = thrown() ?? r.stuck ?? differ(want[turn - 1], r.messages);
     if (acct.powers.has(turn)) fired.push(`turn ${turn}: ${acct.powers.get(turn).join(", ")}`), console.log(`  ${fired.at(-1)}`);
     latest = r.messages.at(-1) ?? latest;
     await caption();
@@ -279,7 +287,7 @@ async function watch(page, row, acct) {
   why ??= thrown();
   await caption();
   await sleep(2000);
-  return failure();
+  return { why: failure(), compared: acct.preludeLines.length + want.flat().length };
 }
 
 /** --only's rows, or --random's: the races of monster.txt the sweep runs, shuffled, re-shuffled when spent, never one twice running. */
@@ -315,7 +323,7 @@ page.on("pageerror", (e) => { console.error(`page error: ${e.message}`); pageErr
 let picked = null;
 page.on("filechooser", (c) => c.setFiles(picked?.file ?? []).catch((e) => { if (picked) picked.error = e.message.split("\n")[0]; }));
 page.on("dialog", (d) => d.accept().catch(() => {})); // the import's confirm
-const shown = [], matched = [];
+const shown = [], matched = [], empty = [];
 let stopping = false;
 /** Ends the run, on its own or on a signal: the test child killed, the video kept, the browser closed, one line of count. */
 async function finish(signal) {
@@ -331,8 +339,9 @@ async function finish(signal) {
     console.log(`video: ${file}`);
   }
   await browser.close().catch(() => {});
-  console.log(`${signal ? `${signal}: ` : ""}played ${shown.length}, ${matched.length} matched`);
-  process.exit(shown.length === matched.length ? 0 : 1);
+  const failed = shown.length - matched.length - empty.length;
+  console.log(`${signal ? `${signal}: ` : ""}played ${shown.length}, ${matched.length} matched, ${empty.length} nothing to compare, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
 }
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => void finish(signal));
 await page.addInitScript(OBSERVE);
@@ -345,10 +354,13 @@ for (const row of picks()) {
   if (RANDOM !== null && acct.hero) console.log(titleOf(row, acct));
   console.log(`${row}: ${acct.line ?? acct.error}${acct.cached ? " (cached)" : ""}${RECORD ? ` (video at ${((Date.now() - opened) / 1000).toFixed(1)} s)` : ""}`);
   pageErrors = [];
-  const why = acct.error ?? await watch(page, row, acct).catch((e) => `the replay broke: ${e.message.split("\n")[0]}`);
+  const { why, compared } = acct.error ? { why: acct.error } : await watch(page, row, acct)
+    .catch((e) => ({ why: `the replay broke: ${e.message.split("\n")[0]}` }));
   if (stopping) break;
-  console.log(`  ${why ?? `replay matched the test's ${acct.turns.flat().length} lines over ${acct.turns.length} turns`}`);
+  const lines = (n, what) => `${n} line${n === 1 ? "" : "s"} ${what}`, n = acct.turns?.length;
+  console.log(`  ${why ?? (!compared ? "nothing to compare: the test played no turn"
+    : `replay matched the test's ${lines(acct.preludeLines.length, "before turn 1")}${n ? ` and ${lines(acct.turns.flat().length, `over ${n} turns`)}` : "; the test played no turn"}`)}`);
   shown.push(row);
-  if (!why) matched.push(row);
+  if (!why) (compared ? matched : empty).push(row);
 }
 await finish();
