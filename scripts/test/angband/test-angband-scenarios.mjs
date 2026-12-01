@@ -746,13 +746,20 @@ const HELD = "template held";
 async function play(s, row) {
   const seen = new Map(), notes = new Map(), saved = new Set(), judged = new Set(), level = s.level, watched = row.powers.filter((p) => !p.reason);
   // A templated missile that has only missed drew nothing yet: the row keeps playing for its first hit.
-  const done = (p) => seen.has(p.name) && !(p.template && p.miss && !judged.has(p.name));
+  const voided = new Map(); // a watch that can no longer be judged, with the reason
+  const done = (p) => voided.has(p.name) || (seen.has(p.name) && !(p.template && p.miss && !judged.has(p.name)));
   row.turns = [];
   let turn = 0, died = false, stop = null;
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
   const answer = (line) => (/^Die\? /.test(line) ? ((died = true), "n") : null);
   if (!stop && watched.length) await wizard(s);
-  const start = row.powers.some((p) => p.watch || p.template?.lit) ? snapshot(s, { messages: s.messages.length, effects: s.effects.length }) : null;
+  let start = null; // the start of play, from a cured view: what a watch and a lit template compare with
+  if (!stop && row.powers.some((p) => p.watch || p.template?.lit)) {
+    await send(s, [CTRL_A, "a"], answer, PLAY_KEYS);
+    if (/Blind|Halluc/.test(status(s))) fail(`the hero is blind or hallucinating at the start of play: ${status(s).trim()}`);
+    start = snapshot(s, { messages: s.messages.length, effects: s.effects.length });
+  }
+  const moved = (x) => x.hero.x !== start.hero.x || x.hero.y !== start.hero.y; // the six-cell window and the view are elsewhere
   while (!stop) {
     if (watched.every(done)) stop = turn ? `all seen at turn ${turn}` : "nothing to watch";
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
@@ -783,13 +790,16 @@ async function play(s, row) {
         // A cured template is judged from the view after a zero-time cure (the view is recomputed at that command wait).
         if (!away && p.template.cured && /Blind/.test(status(s))) await send(s, [CTRL_A, "a"], answer, PLAY_KEYS);
         // A lit template makes no claim once something has darkened the room since play began (judged on the cured before-view).
-        const note = away ? `template skipped: ${away}` : p.template.lit && before.inView < start.inView
+        const note = away ? `template skipped: ${away}` : p.template.lit && moved(before)
+          ? "template skipped: the hero has left the cell play started on, so the view cannot be compared with it"
+          : p.template.lit && before.inView < start.inView
           ? "template skipped: the room was already darker than at the start of play" : judge(s, row, p, before, mark, lines);
         notes.set(p.name, turn === seen.get(p.name) ? note : `${note} at its first hit, turn ${turn}`);
       }
       // A flag with no line of its own is watched: judged each clear turn against the start of play, seen the first turn it holds.
-      for (const p of row.powers.filter((q) => q.watch && !seen.has(q.name) && !away && !/Blind|Halluc/.test(status(s)))) {
+      for (const p of row.powers.filter((q) => q.watch && !seen.has(q.name) && !voided.has(q.name) && !away && !/Blind|Halluc/.test(status(s)))) {
         const after = snapshot(s, mark);
+        if (moved(after)) { voided.set(p.name, "the hero left the cell play started on, so the six-cell window moved"); continue; }
         if (Object.entries(p.watch).every(([k, v]) => EXPECT[k](typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v, after, start)))
           seen.set(p.name, turn), judged.add(p.name), notes.set(p.name, HELD);
       }
@@ -803,7 +813,7 @@ async function play(s, row) {
   const account = { observed: [], notFired: [], notExercised: [], stop, resisted: [] };
   for (const p of row.powers)
     if (seen.has(p.name)) account[saved.has(p.name) ? "resisted" : "observed"].push([p.name, seen.get(p.name), notes.get(p.name)]);
-    else if (p.reason) account.notExercised.push([p.name, p.reason]);
+    else if (p.reason || voided.has(p.name)) account.notExercised.push([p.name, p.reason ?? voided.get(p.name)]);
     else account.notFired.push(p.name);
   return account;
 }

@@ -64,7 +64,7 @@ export const SPELL_TEMPLATES = {
   // lit: a room something darkened before this cast (an unseen earlier one) has nothing left to show.
   DARKEN_AREA: { expect: { darkened: true }, cured: true, lit: true,
     effect: "DARKNESS: unlights the hero's room and casts a weak dark ball on the hero, which blinds a hero without dark resistance.",
-    proves: "On the turn DARKNESS is first seen, with the blindness cured at no game time, fewer cells are in view than at the turn's start; no claim is made if the turn began darker than play did." },
+    proves: "On the turn DARKNESS is first seen, with the blindness cured at no game time, fewer cells are in view than at the turn's start; no claim is made if the hero has left the cell play started on, or the turn began darker than play did." },
   WEB: { expect: { look: /^web$/ }, effect: "WEAVE: webs every trap-free floor grid within 1 of the caster (2 above spell power 40, 3 above 80), the hero's included.",
     proves: "On the turn WEAVE is first seen, Look names a cell within six \"web\", the web trap kind's own name, which none was before." },
   // The three player traps of depth 1 (trap.txt appear:1); the hero's search skill reveals each.
@@ -141,7 +141,7 @@ export const UNPROVED_FLAGS = {
 export const FLAG_TEMPLATES = {
   // A breeder prints nothing (mon-move.c monster_turn_multiply); its clone lands awake beside it.
   MULTIPLY: { watch: { more: "{name}" }, effect: "Each awake turn the breeder may clone itself into an empty grid next to it, using that turn.",
-    proves: "On some played turn Look names the race on more cells within six of the hero than at the start of play: it bred." },
+    proves: "On some played turn, with the hero still on the cell play started on, Look names the race on more cells within six than at the start of play: a clone does that, and so would a same-race monster walking in." },
 };
 
 // Per-tval use key (ui-game.c); the responder answers the item and direction prompts.
