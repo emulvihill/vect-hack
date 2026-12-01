@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monsters versus one hero: the Angband monster sweep</title>
+<style>
+  :root { color-scheme: dark; --ok: var(--GREEN); --res: var(--CYAN); --nf: var(--RED); --nx: var(--GRAY); --die: var(--ORANGE); --cap: var(--BRIGHT_BLUE); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: var(--vh-fg); font: 15px/1.5 ui-monospace, "DejaVu Sans Mono", Menlo, monospace; }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1, h2 { font-weight: 400; letter-spacing: .08em; color: var(--vh-bright); text-shadow: 0 0 8px var(--BLUE), 0 0 18px var(--BLUE); }
+  h1 { font-size: 34px; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 48px 0 12px; border-bottom: 1px solid var(--vh-panel-border); padding-bottom: 6px; }
+  .lede { color: var(--vh-status); max-width: 820px; }
+  .dim { color: var(--vh-hint); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 24px 0; }
+  .card { border: 1px solid var(--vh-panel-border); background: var(--vh-panel-bg); padding: 14px; box-shadow: inset 0 0 18px var(--vh-glow); }
+  .card b { display: block; font-size: 32px; font-weight: 400; line-height: 1.1; text-shadow: 0 0 10px currentColor; }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; counter-reset: s; }
+  .steps div { border-left: 2px solid var(--BLUE); padding: 4px 12px; }
+  .steps div::before { counter-increment: s; content: counter(s); color: var(--cap); font-size: 22px; margin-right: 8px; text-shadow: 0 0 8px var(--BLUE); }
+
+  /* ticker */
+  #ticker { display: grid; grid-template-columns: 300px 1fr; gap: 16px; border: 1px solid var(--vh-panel-border); padding: 16px;
+    background: radial-gradient(ellipse at 20% 0%, #020a24 0%, #000 70%); min-height: 460px; }
+  @media (max-width: 760px) { #ticker { grid-template-columns: 1fr; } }
+  .stage { perspective: 600px; height: 150px; display: grid; place-items: center; }
+  .glyph { font-size: 120px; line-height: 1; color: transparent; -webkit-text-stroke: 2px var(--c); text-shadow: 0 0 14px var(--c);
+    animation: spin 3s ease-in-out infinite alternate; transform-style: preserve-3d; }
+  @keyframes spin { from { transform: rotateY(-55deg) rotateX(12deg); } to { transform: rotateY(55deg) rotateX(12deg); } }
+  .who { font-size: 18px; color: var(--vh-bright); text-align: center; }
+  .meta { text-align: center; margin-bottom: 10px; }
+  .turn { text-align: center; font-size: 22px; color: var(--cap); text-shadow: 0 0 8px var(--BLUE); margin: 6px 0 12px; }
+  .powers { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+  .powers li { padding: 2px 0 2px 22px; position: relative; color: var(--vh-hint); }
+  .powers li::before { position: absolute; left: 0; content: "○"; }
+  .powers li.ok { color: var(--ok); } .powers li.ok::before { content: "✔"; }
+  .powers li.res { color: var(--res); } .powers li.res::before { content: "⛨"; }
+  .powers li.nf { color: var(--nf); } .powers li.nf::before { content: "✘"; }
+  .powers li.nx { color: var(--nx); opacity: .7; } .powers li.nx::before { content: "–"; }
+  .feed { display: flex; flex-direction: column; justify-content: flex-end; min-height: 300px; overflow: hidden; }
+  .feed p { margin: 0 0 6px; animation: in .25s ease-out; }
+  .feed p.old { opacity: .45; }
+  @keyframes in { from { opacity: 0; transform: translateY(6px); } }
+  .feed .ok { color: var(--ok); text-shadow: 0 0 8px var(--ok); }
+  .feed .res { color: var(--res); text-shadow: 0 0 8px var(--res); }
+  .feed .nf, .feed .alert { color: var(--nf); }
+  .feed .die { color: var(--die); }
+  .feed .arrive { color: var(--vh-bright); font-size: 18px; text-shadow: 0 0 10px var(--BLUE); }
+  .feed .wait { color: var(--vh-hint); font-style: italic; }
+  .feed .quote { color: var(--vh-hint); }
+  .raw { margin-top: 10px; border-top: 1px dashed var(--vh-panel-border); padding-top: 6px; font-size: 12px; color: var(--vh-hint); height: 84px; overflow: hidden; white-space: pre; }
+  .raw::before { content: "engine log"; display: block; color: var(--vh-dim-accent); letter-spacing: .1em; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  button, select { background: var(--vh-input-bg); color: var(--vh-fg); border: 1px solid var(--vh-input-border); font: inherit; padding: 4px 10px; cursor: pointer; }
+  button:hover { background: var(--vh-hover-bg); color: var(--vh-bright); }
+
+  /* charts */
+  .bar { display: flex; height: 34px; border: 1px solid var(--vh-panel-border); margin: 8px 0 4px; }
+  .bar span { display: grid; place-items: center; color: #000; font-size: 13px; overflow: hidden; white-space: nowrap; box-shadow: 0 0 12px currentColor inset; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; }
+
+  /* roster */
+  #roster { display: grid; grid-template-columns: repeat(auto-fill, minmax(26px, 1fr)); gap: 3px; }
+  #roster button { padding: 0; height: 30px; font-size: 17px; border: 0; border-bottom: 3px solid var(--o); background: #050810; color: var(--c);
+    text-shadow: 0 0 6px var(--c); }
+  #roster button.nf { box-shadow: inset 0 2px 0 var(--nf); }
+  #roster button:hover { outline: 1px solid var(--vh-bright); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td { border-top: 1px solid var(--vh-rule); padding: 6px 8px; vertical-align: top; }
+  td:first-child { color: var(--nx); text-align: right; width: 3em; }
+  footer { margin-top: 48px; font-size: 12px; color: var(--vh-hint); }
+</style>
+</head>
+<body>
+<script>const DATA = /*DATA*/null;</script>
+<main>
+  <h1 id="title"></h1>
+  <p class="lede" id="lede"></p>
+  <div class="cards" id="cards"></div>
+
+  <h2>Watch it happen</h2>
+  <p class="dim">A replay of the recorded runs, one turn per frame. The runs are deterministic, so a replay is exactly what the test sees.</p>
+  <section id="ticker">
+    <div>
+      <div class="stage"><div class="glyph" id="glyph"></div></div>
+      <div class="who" id="who"></div>
+      <div class="meta dim" id="meta"></div>
+      <div class="turn" id="turn"></div>
+      <ul class="powers" id="powers"></ul>
+    </div>
+    <div>
+      <div class="feed" id="feed"></div>
+      <div class="raw" id="raw"></div>
+      <div class="controls">
+        <button id="pause">pause</button>
+        <button id="next">next monster</button>
+        <label class="dim">speed <select id="speed"><option value="100">fast</option><option value="250" selected>250 ms</option><option value="600">slow</option></select></label>
+      </div>
+    </div>
+  </section>
+
+  <h2>How it works</h2>
+  <div class="steps">
+    <div>The test summons each monster in Angband's own monster list next to a hero: a warrior who sees invisible things, resists acid, lightning, fire and cold, and wears tough armour.</div>
+    <div>It checks that the 3D view draws the monster in the right place and that looking at it names it, and again after saving and reloading the game.</div>
+    <div>The hero stands still for up to <span id="budget"></span> turns, healed every turn, while the monster does its worst.</div>
+    <div>Every power the game's data gives the monster must show up in the game's own message log: seen, resisted, never fired, or skipped with a stated reason.</div>
+  </div>
+  <p class="dim">No AI is involved. The expected messages come from Angband's data files and hand-written rules, and the game's clock is pinned so every run rolls the same dice.</p>
+
+  <h2>Every power, accounted for</h2>
+  <div class="bar" id="powerbar"></div>
+  <div class="legend" id="powerlegend"></div>
+
+  <h2>Why each monster's test ended</h2>
+  <div class="bar" id="stopbar"></div>
+  <div class="legend" id="stoplegend"></div>
+
+  <h2>The whole roster</h2>
+  <p class="dim">Each monster as the game draws it. The line under it is how its test ended, coloured as in the bar above; a red line over it means a power was never seen. Click one to watch it.</p>
+  <div id="roster"></div>
+
+  <h2>What this test cannot show</h2>
+  <p class="dim" id="nxlede"></p>
+  <table id="reasons"></table>
+
+  <footer id="foot"></footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+for (const [k, v] of Object.entries(DATA.skin)) document.documentElement.style.setProperty(k.startsWith("--") ? k : `--${k}`, v);
+const { monsters, totals, strings } = DATA;
+const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+const n = (x) => x.toLocaleString("en");
+const STOP = {
+  "all seen": ["every power seen", "--ok"], "all seen or voided": ["every power seen, or its watch voided", "--ok"],
+  "nothing to watch": ["no power to watch", "--nx"], "would have died": ["the hero would have died", "--die"],
+  [`turn budget of ${DATA.budget} spent`]: [`${DATA.budget} turns ran out`, "--cap"], "left the level": ["the hero left the level", "--vh-hint"],
+  failed: ["failed", "--nf"],
+};
+$("budget").textContent = DATA.budget;
+const stopOf = (m) => (m.stop ?? "failed").replace(/ at turn \d+$/, "");
+
+// Headline
+const allPowers = sum(totals.observed) + sum(totals.resisted) + sum(totals.notFired) + sum(totals.notExercised);
+$("title").textContent = `${n(monsters.length)} monsters versus one hero`;
+$("lede").textContent = `An automated test of the Angband client in vect-hack. It summons every monster in Angband 4.2.6, one at a time, `
+  + `and watches what each one does to a hero who stands still. Every monster's every power is either seen working or listed with the reason it wasn't.`
+  + (totals.failed ? ` ${totals.failed} monsters failed, so their powers went unchecked.` : "");
+const card = (v, label, c) => `<div class="card"><b style="color:var(${c})">${v}</b>${label}</div>`;
+$("cards").innerHTML = card(n(monsters.length), "monsters tested", "--vh-bright")
+  + card(n(totals.failed), "failures", totals.failed ? "--nf" : "--ok")
+  + card(n(totals.turns), "turns played", "--cap")
+  + card(n(sum(totals.observed) + sum(totals.resisted)), `of ${n(allPowers)} powers seen working or resisted`, "--ok")
+  + card(n(DATA.notRun.length), "monsters skipped, each with a reason", "--nx");
+
+// Bars
+const bar = (barId, legendId, parts) => {
+  const all = sum(Object.fromEntries(parts.map((p) => [p[0], p[1]])));
+  $(barId).innerHTML = parts.filter((p) => p[1]).map(([, v, c]) =>
+    `<span style="flex:${v};background:var(${c});color:#000" title="${n(v)}">${v / all > .06 ? n(v) : ""}</span>`).join("");
+  $(legendId).innerHTML = parts.map(([l, v, c]) => `<span><i style="background:var(${c})"></i>${l}: ${n(v)}</span>`).join("");
+};
+const split = (o) => Object.entries(o).map(([k, v]) => `${n(v)} ${k}`).join(", ");
+bar("powerbar", "powerlegend", [
+  [`seen working (${split(totals.observed)})`, sum(totals.observed), "--ok"],
+  [`resisted by the hero`, sum(totals.resisted), "--res"],
+  [`never fired (${split(totals.notFired)})`, sum(totals.notFired), "--nf"],
+  [`cannot be shown by this test (${split(totals.notExercised)})`, sum(totals.notExercised), "--nx"],
+]);
+bar("stopbar", "stoplegend", Object.entries(totals.stops).sort((a, b) => b[1] - a[1])
+  .map(([k, v]) => [STOP[k]?.[0] ?? k, v, STOP[k]?.[1] ?? "--vh-hint"]));
+
+// Not exercised
+$("nxlede").textContent = `${n(sum(totals.notExercised))} powers can't be shown by a hero standing still beside the monster. `
+  + `Each is named in the test with its reason. ${n(DATA.notRun.length)} monsters are skipped outright.`;
+$("reasons").innerHTML = totals.reasons.map(([why, powers, c]) => `<tr><td>${c}</td><td>${esc(powers.join(", "))}<br><span class="dim">${esc(why)}</span></td></tr>`).join("")
+  + DATA.notRun.map(([k, why]) => `<tr><td>skip</td><td>${esc(k.replace(/^Monsters\//, ""))}<br><span class="dim">${esc(why)}</span></td></tr>`).join("");
+$("foot").textContent = `Built ${DATA.made} at commit ${DATA.commit} of the ${DATA.branch} branch.`;
+
+// Narration
+const article = (m) => (m.unique ? m.name : `${/^[aeiou]/i.test(m.name) ? "an" : "a"} ${m.name}`);
+const The = (m) => (m.unique ? m.name : `The ${m.name}`);
+const ATTACK = new RegExp(DATA.attack);
+const STAT = { weak: "strength", clumsy: "dexterity", stupid: "intelligence", naive: "wisdom", sickly: "constitution" };
+const HERO = [
+  [/^You feel \*much\* better!$|^You feel less |^You feel much less |^You are no longer |^You blink and your eyes clear|^You can see again|^You feel yourself moving faster|^You feel your memories return|^You can move again|^You feel yourself speed up|^You can see clearly again|^$/, null],
+  [/cheat death/, "That would have killed the hero.", "die"],
+  [/^You feel yourself moving slower/, "The hero is slowed."],
+  [/^You feel drugged/, "The hero starts to hallucinate."],
+  [/^Your (.+?)(?: \(\w\))? was disenchanted!$/, (m) => `The hero's ${m[1]} loses its enchantment.`],
+  [/^Your (.+) is damaged!$/, (m) => `The hero's ${m[1]} is damaged.`],
+  [/^You are enveloped in flames!$/, "The hero is burned!"],
+  [/^You are covered in acid!$/, "The hero is splashed with acid!"],
+  [/^You are struck by electricity!$/, "The hero is shocked!"],
+  [/^You are covered with frost!$/, "The hero is frozen!"],
+  [/^You are (more )?poisoned!$/, "The hero is poisoned."],
+  [/^You feel your life (force )?draining away!$/, "The hero's life force drains away."],
+  [/^You feel very (weak|clumsy|stupid|naive|sickly)\.$/, (m) => `The hero loses ${STAT[m[1]]}.`],
+  [/LOW HITPOINT WARNING/, "The hero is nearly dead!", "alert"],
+  [/^You (resist|repel|retain|keep|are unaffected|stand your ground|fight off|shake off)|^Your body (shakes|tingles) briefly/, "The hero shrugs it off.", "res"],
+  [/^Your (.+) (is|are) unaffected!$/, (m) => `The hero's ${m[1]} holds up.`, "res"],
+  [/^You are (more )?confused!$/, "The hero is confused."],
+  [/^You are blind/, "The hero is blinded."],
+  [/stunned/, "The hero is stunned."],
+  [/^You are paraly[sz]ed!$/, "The hero is paralysed!", "alert"],
+  [/^You are terrified|^You are scared|^You are afraid/, "The hero is frightened."],
+  [/^You have been given a|^You have been cut/, "The hero is cut."],
+];
+function narrate(m, lines) {
+  const out = [], seen = new Set(), blows = new Map();
+  const say = (text, cls = "") => { if (!seen.has(text)) seen.add(text), out.push([text, cls]); };
+  for (const line of lines) {
+    const a = line.match(ATTACK);
+    if (a) {
+      const w = a[1], b = blows.get(w) ?? blows.set(w, { hit: 0, miss: 0 }).get(w);
+      if (!out.some(([t]) => t === w)) out.push([w, "blow"]);
+      b[a[2] === "misses you" ? "miss" : "hit"]++;
+      continue;
+    }
+    const rule = HERO.find(([re]) => re.test(line));
+    if (rule) { if (rule[1]) say(typeof rule[1] === "function" ? rule[1](line.match(rule[0])) : rule[1], rule[2]); continue; }
+    if (!/^Your? /.test(line)) { say(line); continue; }
+    say(`“${line}”`, "quote");
+  }
+  return out.map(([t, cls]) => {
+    if (cls !== "blow") return [t, cls];
+    const { hit, miss } = blows.get(t), name = t === "Something" || t === "Someone" ? `${t} unseen` : t, all = hit + miss;
+    return [`${name} attacks${all > 1 ? ` ${all} times` : ""}: ${hit ? `${hit} hit${hit > 1 ? "s" : ""}` : ""}${hit && miss ? ", " : ""}${miss ? `${miss} miss${miss > 1 ? "es" : ""}` : ""}.`, ""];
+  });
+}
+function framesOf(m) {
+  const frames = [{ turn: 0, say: [[`A monster appears: ${article(m)}!`, "arrive"]], raw: [] }];
+  const proof = new Map();
+  const whose = `${m.unique ? "" : "the "}${m.name}${m.name.endsWith("s") ? "'" : "'s"}`;
+  for (const [k, p, t] of m.observed) (proof.get(t) ?? proof.set(t, []).get(t)).push([`Proof! ${The(m)} can ${p}.`, "ok", k]);
+  for (const [k, p, t] of m.resisted) (proof.get(t) ?? proof.set(t, []).get(t)).push([`The hero resisted ${whose} power to ${p}!`, "res", k]);
+  let quiet = 0;
+  const flush = (t) => { if (quiet) frames.push({ turn: t, say: [[`The hero waited ${quiet} turn${quiet > 1 ? "s" : ""}. Nothing happened.`, "wait"]], raw: [""] }); quiet = 0; };
+  m.turns.forEach((idx, i) => {
+    const lines = idx.map((k) => strings[k]), say = [...narrate(m, lines), ...(proof.get(i + 1) ?? [])];
+    if (!say.length) { quiet++; return; }
+    flush(i);
+    frames.push({ turn: i + 1, say, raw: lines });
+  });
+  flush(m.turns.length);
+  const stop = stopOf(m), end = [];
+  if (stop.startsWith("all seen")) end.push(["Every power was seen. Test passed.", "ok"]);
+  else if (stop === "would have died") end.push(["The hero would have died here, so the test stopped.", "die"]);
+  else if (stop === "nothing to watch") end.push([`${The(m)} has no power that shows in the message log, so the test checked only that it was drawn and named right. Passed.`, "ok"]);
+  else if (stop.startsWith("turn budget")) end.push([`${DATA.budget} turns are up. Test over.`, ""]);
+  else if (stop === "failed") end.push([`FAIL: ${m.error}`, "nf"]);
+  else end.push([`Test over: ${stop}.`, ""]);
+  if (m.notFired.length) end.push([`Never seen: ${[...new Set(m.notFired.map(([, p]) => p))].join(", ")}.`, "nf"]);
+  frames.push({ turn: m.turns.length, say: end, raw: [], end: true });
+  return frames;
+}
+
+// Player
+let order = monsters.map((_, i) => i).sort(() => Math.random() - .5), pos = 0, frames = [], f = 0, cur = null, timer = null, paused = false;
+const powerState = new Map(), label = new Map(), why = new Map();
+function load(i) {
+  cur = monsters[i]; frames = framesOf(cur); f = 0; powerState.clear(); label.clear(); why.clear();
+  $("glyph").textContent = cur.glyph; $("glyph").style.setProperty("--c", cur.colour);
+  $("who").textContent = cur.name; $("meta").textContent = `dungeon level ${cur.depth}${cur.unique ? ", unique" : ""}`;
+  $("feed").innerHTML = ""; $("raw").textContent = "";
+  for (const [k, p] of [...cur.observed, ...cur.resisted, ...cur.notFired]) powerState.set(k, ""), label.set(k, p);
+  for (const [k, p, w] of cur.notExercised) powerState.set(k, "nx"), label.set(k, p), why.set(k, w);
+  drawPowers();
+}
+function drawPowers() {
+  $("powers").innerHTML = [...powerState].map(([k, s]) => `<li class="${s}" title="${esc(why.get(k) ?? "")}">${esc(label.get(k))}</li>`).join("")
+    || `<li class="nx">no powers to check</li>`;
+}
+function step() {
+  const fr = frames[f++];
+  $("turn").textContent = fr.turn ? `turn ${fr.turn}` : "summoned";
+  const feed = $("feed");
+  for (const p of feed.children) p.classList.add("old");
+  for (const [text, cls, power] of fr.say) {
+    const p = document.createElement("p"); p.textContent = text; p.className = cls; feed.append(p);
+    if (power) powerState.set(power, cls);
+  }
+  while (feed.children.length > 14) feed.firstChild.remove();
+  if (fr.raw.length) $("raw").textContent = fr.raw.slice(-5).join("\n");
+  if (fr.end) for (const [k] of cur.notFired) powerState.set(k, "nf");
+  drawPowers();
+}
+function tick() {
+  if (f >= frames.length) { load(order[pos = (pos + 1) % order.length]); }
+  step();
+  timer = setTimeout(tick, f >= frames.length ? 2500 : Number($("speed").value));
+}
+const play = () => { clearTimeout(timer); if (!paused) tick(); else if (!f) step(); };
+$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "play" : "pause"; play(); };
+$("next").onclick = () => { load(order[pos = (pos + 1) % order.length]); play(); };
+
+// Roster
+$("roster").innerHTML = monsters.map((m, i) => `<button class="${m.notFired.length ? "nf" : ""}" style="--c:${m.colour};--o:var(${STOP[stopOf(m)]?.[1] ?? "--vh-hint"})" `
+  + `title="${esc(`${m.name}: ${STOP[stopOf(m)]?.[0] ?? stopOf(m)}${m.notFired.length ? `; never seen: ${m.notFired.map(([, p]) => p).join(", ")}` : ""}`)}" data-i="${i}">${esc(m.glyph)}</button>`).join("");
+$("roster").onclick = (e) => {
+  const i = e.target.closest("button")?.dataset.i;
+  if (i === undefined) return;
+  load(Number(i)); play(); $("ticker").scrollIntoView({ behavior: "smooth" });
+};
+load(order[0]); play();
+</script>
+</body>
+</html>

@@ -2,7 +2,7 @@
 // view must match the TTY, every TTY bolt must arrive as an effect (a beam trail is named), and the use must take effect as
 // the row expects. --only "<kind>" runs one row; --save writes .scenarios/<slug>.vhsave for F4 (and, for a monster row,
 // <slug>.prelude.json, the keys and lines before play, and <slug>.turns.json and .keys.json, each played turn's lines and
-// keys), in a sweep too; --sweep runs every menu kind.
+// keys), in a sweep too, and a monster sweep's verdicts as .scenarios/monsters.json; --sweep runs every menu kind.
 // --sweep monsters (or --only "Monsters/<name>") summons each monster.txt race beside the hero: Look must name it (a
 // camouflaged one must change a cell instead), and still does after a reload from its blob; then the hero stands still while
 // it acts, and each of its powers is observed, resisted, not fired or not exercised (the totals count a failed row's as not reached).
@@ -1142,6 +1142,12 @@ if (args.includes("--sweep") && args[args.indexOf("--sweep") + 1] === "monsters"
   checkRoster();
   const todo = ROSTER.filter((k) => !NOT_EXERCISED[k]);
   const result = await sweep(todo, await buildBase(MONSTER_PREP), MONSTER_LANES, MONSTER_DEADLINE_MS);
+  if (args.includes("--save")) {
+    const dir = new URL("../../../.scenarios/", import.meta.url);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(new URL("monsters.json", dir), JSON.stringify({
+      rows: todo.map((k) => result.get(k)), notRun: ROSTER.filter((k) => NOT_EXERCISED[k]).map((k) => [k, NOT_EXERCISED[k]]) }));
+  }
   for (const k of ROSTER.filter((k) => NOT_EXERCISED[k])) console.log(`${k}: not exercised, ${NOT_EXERCISED[k]}`);
   console.log(`of the ${ROSTER.length} monster.txt records: ${todo.length} rows run, ${ROSTER.length - todo.length} not exercised`);
   const passed = todo.filter((k) => result.get(k).error === null);
