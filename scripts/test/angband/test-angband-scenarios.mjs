@@ -385,11 +385,11 @@ const EXPECT = {
   moved: (_, s, b) => s.hero.x !== b.hero.x || s.hero.y !== b.hero.y,
   message: (re, s) => s.messages.some((m) => re.test(m)),
   // The engine's line when nothing was summoned, or a being on a grid a summon could land on (judge() sets b.landing), or one
-  // step off it (it arrives awake), that held none at the turn's start, of a race drawn on more cells within three of those
-  // grids than at the start: so not one that walked there, nor the caster.
+  // step off it (it arrives awake), that is not what stood there at the turn's start (a being may vacate a grid before the
+  // cast), of a race drawn on more cells within three of those grids than at the start: so not one that walked there, nor the caster.
   arrived: (_, s, b) => s.messages.includes("But nothing comes.") || [...around(b.landing, 1)].some((k) => {
     const name = s.names.get(k), local = around(b.landing, 3), count = (x) => [...local].filter((j) => x.names.get(j) === name).length;
-    return name !== undefined && !b.names.has(k) && count(s) > count(b);
+    return name !== undefined && name !== b.names.get(k) && count(s) > count(b);
   }),
 };
 /** at() keys of cells within r steps of any in `keys`. */
@@ -887,7 +887,7 @@ function judge(s, row, p, before, mark, lines, sight) {
   // summon_specific), measured from the caster's turn-start cell: a monster casts in place of moving (mon-move.c monster_turn).
   // It is drawn only where the hero sees (cave-map.c map_info): darkness, or a summoned race's own (cave-view.c), hides it. So
   // every grid out to the least d whose empty floor grids in view outnumber the other beings within d + 2 of the caster (which
-  // could take them first) must be in view at the turn's start and end; those that held no being are where it is looked for.
+  // could take them first) must be in view at the turn's start and end; all but the caster's own are where it is looked for.
   if ("arrived" in p.template.expect) {
     const casters = before.near.filter((c) => row.look.test(c.text ?? ""));
     if (!casters.length) return "template skipped: Look named no caster within six of the hero at the turn's start";
@@ -898,7 +898,7 @@ function judge(s, row, p, before, mark, lines, sight) {
       const d = [1, 2, 3, 4].find((n) => empty(n) > crowd(n)) ?? 4, grids = landing(before, c, d);
       if (grids.some((k) => !before.view.has(k) || !after.view.has(k)))
         return `template skipped: a grid within ${d} of the caster, where its summon could land, was out of the hero's view at the turn's start or end`;
-      for (const k of grids) if (!before.names.has(k)) before.landing.add(k);
+      for (const k of grids) if (k !== at(c.x, c.y)) before.landing.add(k);
     }
   }
   for (const [k, v] of Object.entries(p.template.expect)) {
