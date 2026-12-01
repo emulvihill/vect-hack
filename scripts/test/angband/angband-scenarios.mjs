@@ -102,6 +102,11 @@ export const BLOW_EFFECTS = {
   EAT_ITEM: { evidence: [/^(?:Your|One of your) .+ \(\S\) was stolen!$/], saved: [/^You grab hold of your backpack!$/], expect: { gone: "{name}" },
     effect: "A hit rolls the same save; a failed save takes one pack item, and the thief teleports away, saved or not.",
     proves: "A theft or save line followed the race's blow line, and the thief is no longer within six: the handler ran and set its hit-and-run blink." },
+  EAT_FOOD: { evidence: [/^(?:Your .+|One of your .+) \(\S\) was eaten!$/],
+    effect: "Up to ten random picks of the pack; the first edible stack found loses one item, named in the line.",
+    proves: "The eaten line followed the race's own blow line: the blow ate a pack item." },
+  EAT_LIGHT: { evidence: [/^Your light dims\.$/], effect: "Drains 250 + 1d250 turns of fuel from the wielded torch.",
+    proves: "'Your light dims.' followed the race's own blow line: the torch lost fuel." },
 };
 // Keyed by race flag: as BLOW_EFFECTS, credited by any message of the turn; "{name}" in a pattern is the race's message name.
 export const FLAG_TEMPLATES = {};
