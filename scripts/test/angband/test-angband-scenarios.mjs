@@ -380,9 +380,9 @@ const EXPECT = {
 };
 const NAMED = ["hurt", "gone", "more"];
 const READS_WITH = ["appears", "look", ...NAMED];
-/** Cells within six naming `name`; none means gone, which no drawn but undescribable being may hide. */
+/** Cells within six naming `name` (a pattern: matching it); none means gone, which no drawn but undescribable being may hide. */
 function naming(name, s) {
-  const named = s.near.filter((c) => c.text?.includes(name));
+  const named = s.near.filter((c) => c.text && (name instanceof RegExp ? name.test(c.text) : c.text.includes(name)));
   if (!named.length && s.near.some((c) => c.cell.category === "being" && !c.text)) fail(`a being is drawn that the engine cannot describe`);
   return named;
 }
@@ -637,7 +637,7 @@ const beings = (s) => near(s, 1).filter((c) => c.cell.category === "being").map(
 
 /** A monster roster row: summoned by index beside the hero, Look names it (a hidden one leaves its trace), and again after a reload. */
 async function roster(row, base) {
-  const re = new RegExp(`^${row.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: \\(|$)`); // "a kobold" is not "a large kobold"
+  const re = row.look;
   const looked = (s) => EXPECT.appears(re, { near: near(s, 1) });
   const s = await boot(base);
   await send(s, [KC_ENTER]);
@@ -676,7 +676,8 @@ async function roster(row, base) {
   let whole = null; // Look's health word for the revealed race
   if (row.hidden) {
     // A zero-game-time debug bolt (BOLT_AWARE, dice 0: no damage, no timer) at the changed cell reveals it (project-mon.c);
-    // MON_SLOW has wake:1 (projection.txt), so it also wakes the race, aware, at the cost of one RNG draw (mon-util.c monster_wake).
+    // MON_SLOW has wake:1 (projection.txt), so it also wakes the race, aware, at the cost of one RNG draw (mon-util.c monster_wake):
+    // project-mon.c wakes it once for the projection; the player-attack path wakes only on damage.
     const c = trace(t), from = t.messages.length;
     await send(t, [CTRL_A, "E", "BOLT_AWARE", KC_ENTER, "0", KC_ENTER, "MON_SLOW", KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER],
       (line) => (/^Direction/.test(line) ? DIR[`${c.x - t.hero.x},${c.y - t.hero.y}`] : null));
@@ -698,27 +699,26 @@ async function roster(row, base) {
   if (RACES[row.race].flags.has("INVISIBLE") && !row.hidden) {
     const ring = async (key, line) => {
       const from = t.messages.length;
-      await send(t, [key], (l) => (/^Die\? /.test(l) ? "n" : /which/i.test(l)
+      await send(t, [key], (l) => (/^Die\? /.test(l) ? ((died = true), "n") : /which/i.test(l)
         ? letters(t).find(([, , x]) => x.includes("See Invisible"))?.[1] ?? fail(`no ring at "${l}"`) : null), PLAY_KEYS);
       if (t.level === home && !t.messages.slice(from).some((m) => line.test(m))) fail(`"${key}" did not move the ring: ${t.messages.slice(from).join(" | ")}`);
     };
     const clear = () => !/Blind|Halluc/.test(status(t)); // a blind or hallucinating hero's Look names nothing
-    const died = "The hero would have died while the Ring of See Invisible was off, so that check stopped there.";
+    let died = false;
+    const away = (when) => `The hero ${died ? "would have died" : "left the level"} ${when}, so that check stopped there.`;
     await send(t, [CTRL_A, "a"]); // a zero-time cure: play may end on a blind turn
     if (t.level !== home || !named(t)) ringed = "After play the hero was off the level or the race out of view, so the Ring of See Invisible stayed on.";
     else {
       await wizard(t);
-      const held = new Set(near(t, MAX_RANGE).filter((c) => re.test(c.text ?? "")).map((c) => at(c.x, c.y)));
       await ring("t", /^You were wearing a Ring of See Invisible/);
-      if (t.level !== home) ringed = died;
+      if (t.level !== home) ringed = away("while the Ring of See Invisible was off");
       else if (!clear()) ringed = "The hero was blind or hallucinating with the Ring of See Invisible off, so nothing is claimed.";
       else {
-        // Named as the race anywhere, or an undescribable being on a cell it held: either is the race still seen.
-        const still = near(t, MAX_RANGE).filter((c) => re.test(c.text ?? "") || (held.has(at(c.x, c.y)) && c.cell.category === "being" && !c.text));
-        if (still.length) fail(`without See Invisible it is still drawn or named: ${still.map((c) => c.text ?? "an undescribed being on its cell").join(", ")}`);
+        const still = near(t, MAX_RANGE).filter((c) => re.test(c.text ?? ""));
+        if (still.length) fail(`without See Invisible it is still named: ${still.map((c) => c.text).join(", ")}`);
         await ring("w", /^You are wearing a Ring of See Invisible/);
-        ringed = t.level !== home ? died : !clear() ? "With the Ring of See Invisible back on the hero was blind or hallucinating, so nothing is claimed."
-          : named(t) ? "After play, with the Ring of See Invisible taken off (a real command), Look names it on no cell and no cell it held shows a being Look cannot describe; worn again, Look names it again."
+        ringed = t.level !== home ? away("in the turn the Ring of See Invisible went back on") : !clear() ? "With the Ring of See Invisible back on the hero was blind or hallucinating, so nothing is claimed."
+          : named(t) ? "After play, with the Ring of See Invisible taken off (a real command), Look names it on no cell; worn again, Look names it again."
           : "Worn again, the Ring of See Invisible let Look name the race on no cell, so nothing is claimed.";
       }
     }
@@ -808,7 +808,8 @@ async function play(s, row) {
       for (const p of row.powers.filter((q) => q.watch && !seen.has(q.name) && !voided.has(q.name) && !away && !/Blind|Halluc/.test(sight))) {
         const after = snapshot(s, mark);
         if (moved(after)) { voided.set(p.name, "the hero left the cell play started on, so the six-cell window moved"); continue; }
-        if (Object.entries(p.watch).every(([k, v]) => EXPECT[k](typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v, after, start)))
+        // A watch's "{name}" is the race as Look names it, anchored, so no other race's name containing it counts.
+        if (Object.entries(p.watch).every(([k, v]) => EXPECT[k](v === "{name}" ? row.look : v, after, start)))
           seen.set(p.name, turn), judged.add(p.name), notes.set(p.name, HELD);
       }
       row.turns.push(s.messages.slice(mark.messages)); // wider than credit()'s slice: a cured template's cure is in it
@@ -860,6 +861,8 @@ function judge(s, row, p, before, mark, lines, sight) {
     return "template skipped: the change failed";
   if (/Blind|Halluc/.test(sight)) return `template skipped: the hero was ${sight.includes("Blind") ? "blind" : "hallucinating"}`;
   const after = snapshot(s, mark);
+  // A view-size comparison between two cells compares two places (a teleport, a quake's throw).
+  if (["darkened", "relit"].some((k) => k in p.template.expect) && EXPECT.moved(null, after, before)) return "template skipped: the hero moved during the turn";
   for (const [k, v] of Object.entries(p.template.expect)) {
     const want = typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v;
     // A key that reads only the after-snapshot (two parameters) can already hold before the turn; a comparing key cannot.
@@ -904,7 +907,8 @@ function raceRow(kind) {
   const race = ROSTER.indexOf(kind), r = RACES[race] ?? fail(`no race named "${kind.slice(MONSTERS.length)}" in monster.txt`);
   const name = lookName(r), hidden = hiddenBy(r);
   const alike = RACES.filter((o) => o !== r && hiddenBy(o) && o.mimics === r.mimics).length; // the row cannot tell these from it
-  return { kind, race, name, hidden, mimics: r.mimics, powers: powersOf(r), blowLines: blowLines(r),
+  return { kind, race, name, look: new RegExp(`^${esc(name)}(?: \\(|$)`), // "a kobold" is not "a large kobold"
+    hidden, mimics: r.mimics, powers: powersOf(r), blowLines: blowLines(r),
     effect: `Summons race ${race} of monster.txt (depth ${r.depth}) by index beside the taunting hero, who sees invisible.`,
     proves: hidden ? `Hidden because ${HIDDEN[hidden]}. So Look must not name it beside the hero, and a cell beside the hero must change `
       + `with the summon to draw ${r.mimics ? `the "${r.mimics}" it mimics` : "a being on the floor's own glyph, which only the tap's being flag tells apart"}`

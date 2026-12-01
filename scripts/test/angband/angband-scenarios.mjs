@@ -64,7 +64,7 @@ export const SPELL_TEMPLATES = {
   // lit: a room something darkened before this cast (an unseen earlier one) has nothing left to show.
   DARKEN_AREA: { expect: { darkened: true }, cured: true, lit: true,
     effect: "DARKNESS: unlights the hero's room and casts a weak dark ball on the hero, which blinds a hero without dark resistance.",
-    proves: "On the turn DARKNESS is first seen, with the blindness cured at no game time, fewer cells are in view than at the turn's start; no claim is made if the hero has left the cell play started on, or the turn began darker than play did." },
+    proves: "On the turn DARKNESS is first seen, with the blindness cured at no game time, fewer cells are in view than at the turn's start; no claim is made if the hero has left the cell play started on or moved during the turn, or the turn began darker than play did." },
   WEB: { expect: { look: /^web$/ }, effect: "WEAVE: webs every trap-free floor grid within 1 of the caster (2 above spell power 40, 3 above 80), the hero's included.",
     proves: "On the turn WEAVE is first seen, Look names a cell within six \"web\", the web trap kind's own name, which none was before." },
   // The three player traps of depth 1 (trap.txt appear:1); the hero's search skill reveals each.
@@ -126,10 +126,11 @@ export const BLOW_EFFECTS = {
     proves: "The Black Breath line followed the race's own blow line: the timer went from off to on." },
   SHATTER: { evidence: [/^The ground shakes! The ceiling caves in!$/], expect: { darkened: true },
     effect: "A landed blow over 23 damage sets off an earthquake of radius damage/12 on the monster: grids change, and the lit room loses its light.",
-    proves: "The quake line followed the race's own blow line, and fewer cells are in view than at the turn's start: the quake put out the room's light." },
+    proves: "The quake line followed the race's own blow line, and fewer cells are in view than at the turn's start, from the same cell: the quake put out the room's light." },
 };
 // Keyed by race flag: { evidence: [/^…$/] } credited by any line of the turn ("{name}" is the race's message name), or, for a
-// flag with no line of its own, { watch: { <comparing EXPECT key>: value } } judged each turn against the start of play; plus effect, proves.
+// flag with no line of its own, { watch: { <comparing EXPECT key>: value } } judged each turn against the start of play ("{name}" is
+// the race as Look names it, anchored); plus effect, proves.
 // Race flags each carrier's row names as not exercised, with the reason. SMASH_WALL is absent: only Morgoth carries it.
 const WALLS = "a race summoned beside a still hero fights it and never needs to cross a wall, and crossing one prints no line";
 export const UNPROVED_FLAGS = {
