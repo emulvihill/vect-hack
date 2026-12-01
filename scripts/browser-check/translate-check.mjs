@@ -27,7 +27,8 @@ const BOOT_MS = 90000;
 const TRANSLATE_MS = 20000;
 
 // `steps`: each screen in turn gets its key. `keys`: after those, any screen that matches
-// gets its key. `play`: the screen that ends the birth.
+// gets its key. `play`: the screen that ends the birth. `effect`: keys that put something
+// in a side panel that is otherwise empty, and why they may not.
 const GAMES = {
   angband: {
     view: "__angbandView", close: "Escape", map: { x: 13, y: 1, w: 67, h: 22 },
@@ -37,7 +38,8 @@ const GAMES = {
   larn: {
     view: "__larnView", close: " ", map: { x: 0, y: 0, w: 67, h: 17 },
     steps: [], keys: [[/Welcome to the game of Larn/, "Enter"]],
-    play: /Spells:/,
+    play: /Spells:/, effect: ["c", "p", "r", "o"], // cast protection
+    noEffect: "the spell fails about one game in three, and a new character has one",
   },
   moria: {
     view: "__moriaView", close: "Escape", map: { x: 13, y: 1, w: 67, h: 22 },
@@ -63,6 +65,8 @@ const READ = (name) => {
     overlay: typeof v?.overlay === "boolean" ? v.overlay : v && "mapShown" in v ? !v.mapShown : !overlay.hidden,
   };
 };
+
+const READ_WAITING = (name) => !!window[name]?.keys?.waiter && !window[name].keys.buffer.length;
 
 /** One panel, measured. `src` is the grid text the panel was cut from, or null. */
 const PANEL = ([sel, src, map]) => {
@@ -109,12 +113,14 @@ async function settle(page) {
   }
 }
 
-async function panel(page, label, sel, { src = null, map = null, letters = false, wrap = false } = {}) {
+async function panel(page, label, sel, { src = null, map = null, letters = false, wrap = false, absent } = {}) {
   await settle(page);
   const p = await page.evaluate(PANEL, [sel, src, map]);
-  if (!p) { console.log(`  --   ${label}: not on screen`); return; }
-  check(p.order && (wrap || !src || p.rows === src.length), `${label}: ${p.rows} rows, in order`);
-  check(p.left === 0, `${label}: no run left of its column (${p.displaced} of ${p.runs} pushed right)`);
+  if (!p && absent) { console.log(`  --   ${label}: not checked (${absent})`); return; }
+  if (!p) { check(false, `${label}: on screen`); return; }
+  check(p.order && (!src || p.rows === src.length), `${label}: ${p.rows} rows, in order`);
+  // a status row may wrap, and a wrapped run starts at the left edge again
+  if (!wrap) check(p.left === 0, `${label}: no run left of its column (${p.displaced} of ${p.runs} pushed right)`);
   check(p.altered.length === 0, `${label}: untranslatable runs as the engine drew them ${JSON.stringify(p.altered.slice(0, 5))}`);
   check(p.translated > 0, `${label}: ${p.translated} runs translated`);
   if (map) check(p.inMap === 0, `${label}: no translatable run inside the map`);
@@ -142,6 +148,12 @@ async function play(page, game, label) {
   }
 }
 
+/** Sends one key once the engine is waiting for it. */
+async function press(page, game, key) {
+  await page.waitForFunction(READ_WAITING, game.view, { timeout: BOOT_MS });
+  await page.keyboard.press(key);
+}
+
 const shown = (page, sel, want) => page.waitForFunction(
   ([s, w]) => !document.querySelector(s).hidden === w, [sel, want], { timeout: BOOT_MS });
 
@@ -156,6 +168,7 @@ writeFileSync(join(profile, "Default", "Preferences"), JSON.stringify({
   translate: { enabled: true }, translate_allowlists: { en: TO }, translate_recent_target: TO,
   translate_blocked_languages: [TO], intl: { accept_languages: TO, selected_languages: TO },
 }));
+const done = async (code) => { await context?.close(); rmSync(profile, { recursive: true, force: true }); process.exit(code); };
 const context = await chromium.launchPersistentContext(profile, {
   channel: "chrome", headless: true, viewport: { width: 1280, height: 800 },
   // Playwright switches translation and background fetches off; the last --disable-features wins.
@@ -163,9 +176,9 @@ const context = await chromium.launchPersistentContext(profile, {
   env: { ...process.env, LANGUAGE: TO },
   args: [`--lang=${TO}`, "--disable-features=DialMediaRouteProvider",
     "--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan"],
-});
+}).catch((error) => { console.error(`could not run: ${error.message.split("\n")[0]}`); });
+if (!context) await done(3);
 const page = context.pages()[0] ?? await context.newPage();
-const done = async (code) => { await context.close(); rmSync(profile, { recursive: true, force: true }); process.exit(code); };
 
 try {
   for (const [name, game] of Object.entries(GAMES)) {
@@ -181,19 +194,20 @@ try {
     }
     await panel(page, "first screen", "#overlay", { src: await source(page, game) });
     await play(page, game, name);
-    await panel(page, "side panel", `#${name}-sidebar`);
+    for (const key of game.effect ?? []) await press(page, game, key);
+    await panel(page, "side panel", `#${name}-sidebar`, { absent: game.noEffect });
     await panel(page, "status", "#status", { wrap: true });
 
-    await page.keyboard.press("i");
+    await press(page, game, "i");
     await shown(page, "#overlay", true);
     await panel(page, "inventory", "#overlay", { src: await source(page, game), letters: true });
     await page.evaluate(() => {
       window.__vhRuns = [...document.querySelectorAll("#overlay .trow > div")]
         .map((run) => [run, run.querySelector("font")]).filter(([, font]) => font);
     });
-    await page.keyboard.press(game.close);
+    await press(page, game, game.close);
     await shown(page, "#overlay", false);
-    await page.keyboard.press("i");
+    await press(page, game, "i");
     await shown(page, "#overlay", true);
     await page.waitForTimeout(1500);
     const [kept, of] = await page.evaluate(() =>

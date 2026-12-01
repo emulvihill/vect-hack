@@ -110,7 +110,10 @@ export class TermPanel {
       });
       while (row.runs.length > segs.length) row.runs.pop()!.el.remove();
     });
-    while (this.rows.length > rows.length) this.rows.pop()!.el.remove();
+    while (this.rows.length > rows.length) {
+      this.rows.pop()!.el.remove();
+      this.cursorAt = "gone"; // the cursor may have left with its row
+    }
 
     const row = this.rows[cy];
     const at = row && cx >= 0 && cx < row.runs.reduce((n, run) => n + run.width, 0) ? `${cx},${cy}` : "";

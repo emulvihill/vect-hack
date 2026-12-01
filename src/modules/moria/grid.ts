@@ -18,7 +18,8 @@ export class MoriaGrid {
 
   /** The frame as rows of one-character cells. */
   rows(): { ch: string }[][] {
-    return this.toText().split("\n").map((row) => Array.from(row, (ch) => ({ ch })));
+    return Array.from({ length: MORIA_ROWS }, (_, y) => Array.from({ length: MORIA_COLS },
+      (_, x) => ({ ch: String.fromCharCode(this.cells[y * MORIA_COLS + x]!) })));
   }
 
   toText(): string {
