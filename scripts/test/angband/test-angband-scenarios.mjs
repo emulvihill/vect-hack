@@ -527,11 +527,11 @@ async function setup(row, base) {
 const filled = (row) => (row.proves?.includes("{distance}") && row.distance === undefined ? undefined
   : row.proves?.replace("{distance}", row.distance));
 
-function keep(row, blob) {
+function keep(row, blob, ext = ".vhsave") {
   if (!args.includes("--save")) return;
   const dir = new URL("../../../.scenarios/", import.meta.url);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(new URL(row.kind.toLowerCase().replace(/[^a-z]+/g, "-") + ".vhsave", dir), blob);
+  writeFileSync(new URL(row.kind.toLowerCase().replace(/[^a-z]+/g, "-") + ext, dir), blob);
 }
 
 let selfChecked = false;
@@ -655,6 +655,7 @@ async function roster(row, base) {
   await send(t, [KC_ENTER]);
   check(t, "after the reload ");
   const account = await play(t, row);
+  keep(row, JSON.stringify(row.turns), ".turns.json"); // each played turn's lines, as credit() read them
   await quitNoSave(t);
   const played = row.hidden && row.mimics ? "No turn is played: a mimic lies in wait while camouflaged."
     : account.stop === "nothing to watch" ? "No power has a line to watch, so no turn is played."
@@ -672,6 +673,7 @@ const HELD = "template held";
 /** The hero stands still, cured each turn (Ctrl-A a takes no game time), until every watched power is seen, the level changes, or TURNS. */
 async function play(s, row) {
   const seen = new Map(), notes = new Map(), saved = new Set(), level = s.level, watched = row.powers.filter((p) => !p.reason);
+  row.turns = [];
   const lies = row.hidden && row.mimics; // a camouflaged mimic skips its turns (mon-move.c monster_is_mimicking)
   let turn = 0, died = false, stop = lies ? "camouflaged: no turn played" : null;
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
@@ -699,7 +701,8 @@ async function play(s, row) {
       s.frames = null;
       // A turn that ends in town shows another level, so it judges nothing.
       const away = died ? "the hero would have died" : s.level !== level ? "the hero left the level" : null;
-      for (const { p, line, save } of credit(row, s.messages.slice(mark.messages), turn, seen)) {
+      row.turns.push(s.messages.slice(mark.messages));
+      for (const { p, line, save } of credit(row, row.turns.at(-1), turn, seen)) {
         if (save) saved.add(p.name);
         if (p.template) notes.set(p.name, away ? `template skipped: ${away}` : p.miss?.test(line) ? "template skipped: the spell missed"
           : judge(s, row, p, before, mark));
