@@ -173,6 +173,8 @@ describe("Larn VectorView", () => {
     const canvas = els.get("view")!;
     const view = new VectorView(canvas as unknown as HTMLCanvasElement);
     view.handle({ name: "text", x: 0, y: 0, rgb: 0xffffff, text: "Welcome to the game" });
+    // A blank panel stays hidden, so give it an effect.
+    view.handle({ name: "text", x: 69, y: 1, rgb: 0xffcc00, text: "stealth" });
     // Park the cursor off the asserted cell so the cursor span does not split it.
     view.handle({ name: "curs", x: 79, y: 23 });
     view.handle({ name: "overlay", active: true });

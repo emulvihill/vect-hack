@@ -234,7 +234,9 @@ export class VectorView implements LarnHandler {
       // without changing the renderer's drawing-buffer size.
       this.canvas.style.visibility = this.overlayActive ? "hidden" : "";
       // The panel lists timed effects only, so it is usually blank.
-      this.$sidebar.hidden = this.overlayActive || !this.$sidebar.textContent!.trim();
+      const idle = this.tty.cells.slice(0, SIDEBAR_HEIGHT)
+        .every((row) => row.slice(COL_SIDEBAR).every((c) => c.ch === " "));
+      this.$sidebar.hidden = this.overlayActive || idle;
       this.$overlay.hidden = !this.overlayActive;
       this.$overlay.innerHTML = this.overlayActive ? gridToHtml(this.tty) : "";
     };
