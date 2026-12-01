@@ -24,7 +24,7 @@ if (!ROWS.length) usage("no --only row");
 if (ROWS.some((r) => !r.startsWith("Monsters/"))) usage("each --only row is Monsters/<race>");
 if (!(PACE >= 0)) usage(`--pace ${opts["--pace"]} is not a number of ms`);
 const DRIVER = fileURLToPath(new URL("./test-angband-scenarios.mjs", import.meta.url));
-const DRIVER_MS = 180_000; // several times the slowest monster row (22.7 s)
+const DRIVER_MS = 180_000; // about 7x the slowest monster row run alone, base build included (aether vortex, 24.4 s)
 const slug = (row) => row.toLowerCase().replace(/[^a-z]+/g, "-"); // the driver's keep()
 const scenario = (row, ext) => fileURLToPath(new URL(`../../../.scenarios/${slug(row)}.${ext}`, import.meta.url));
 const VIEWPORT = { width: 1280, height: 800 };
@@ -43,7 +43,8 @@ function testRow(row) {
     out = execFileSync(process.execPath, [DRIVER, "--only", row, "--save"],
       { encoding: "utf8", stdio: "pipe", timeout: DRIVER_MS, killSignal: "SIGKILL" });
   } catch (e) {
-    return { error: e.signal ? `the test ran past ${DRIVER_MS / 1000} s`
+    return { error: e.code === "ETIMEDOUT" ? `the test ran past ${DRIVER_MS / 1000} s`
+      : e.signal ? `the test was killed by ${e.signal}`
       : `the test failed: ${e.stdout?.split("\n").find((l) => l.startsWith(row)) ?? e.message}` };
   }
   const line = out.split("\n").find((l) => l.startsWith("  observed: "))?.trim();
@@ -125,7 +126,6 @@ const OBSERVE = () => {
 /** Imports the row's blob through F4 and waits for the engine to say it loaded; returns null, or why not. */
 async function load(page, row) {
   await page.evaluate(() => { window.__watch.notices.length = 0; });
-  page.once("dialog", (d) => d.accept());
   picked = { file: scenario(row, "vhsave"), error: null };
   const loaded = page.waitForEvent("load", { timeout: 60_000 }).then(() => true, () => false);
   await page.keyboard.press("F4");
@@ -145,15 +145,18 @@ async function load(page, row) {
 /** Plays the test's turns; returns null, or why the replay diverged. */
 async function watch(page, row, acct) {
   const race = row.slice("Monsters/".length), want = acct.turns, fired = [];
-  let turn = 0, latest = "", why = await load(page, row);
+  let turn = 0, latest = "", why = null;
+  const failure = () => why && `${turn ? `replay diverged at turn ${turn}` : "the replay could not start"}: ${why}`;
   const caption = () => page.evaluate(([t, b]) => window.__watch.caption(t, b), [[`${race}   turn ${turn}/${want.length}   (test: ${acct.stop})`,
-    ...fired, latest && `> ${latest}`, why && `replay diverged at turn ${turn}: ${why}`].filter(Boolean).join("\n"), Boolean(why)]);
+    ...fired, latest && `> ${latest}`, failure()].filter(Boolean).join("\n"), Boolean(why)]).catch(() => {}); // a page mid-reload has none
   const send = (keys) => page.evaluate((k) => window.__watch.send(k), keys);
   const thrown = () => pageErrors[0] && `the page threw: ${pageErrors[0]}`;
-  if (why) return `the replay could not start: ${why}`;
+  await caption(); // this row's, before the import: a refused one stays on the same page
+  why = await load(page, row) ?? (pageErrors[0] ? `the page threw during the import: ${pageErrors[0]}` : null);
   // The test's roster() and play(): Enter past the load, and wizard mode back on if any turn is played.
-  why = (await send([{ key: "Enter" }])).stuck ?? null;
+  if (!why) why = (await send([{ key: "Enter" }])).stuck ?? null;
   if (!why && want.length && !(await send([ctrl("w")])).messages.includes("Wizard mode on.")) why = "wizard mode did not come on";
+  why ??= thrown();
   await caption();
   while (!why && turn < want.length) {
     const t0 = Date.now();
@@ -171,7 +174,7 @@ async function watch(page, row, acct) {
   why ??= thrown();
   await caption();
   await sleep(2000);
-  return why && `replay diverged at turn ${turn}: ${why}`;
+  return failure();
 }
 
 await fetch(URL_BASE).catch(() => {
@@ -189,6 +192,7 @@ page.on("pageerror", (e) => { console.error(`page error: ${e.message}`); pageErr
 // Registered once, up front: adding the listener turns interception on asynchronously, and a picker opened before then is lost.
 let picked = null;
 page.on("filechooser", (c) => c.setFiles(picked?.file ?? []).catch((e) => { if (picked) picked.error = e.message.split("\n")[0]; }));
+page.on("dialog", (d) => d.accept().catch(() => {})); // the import's confirm
 await page.addInitScript(OBSERVE);
 await page.goto(`${URL_BASE}?game=angband`);
 console.log(`backend ${await page.waitForFunction(() => window.__watch.parked && window.__angbandView.renderer?.backend, null, { timeout: 60_000 })
