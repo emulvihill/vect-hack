@@ -49,6 +49,13 @@ export const SPELL_TEMPLATES = {
     proves: "The hero's map record is on another cell at the end of the turn the line first appears." },
   // TELE_SELF_TO moves the caster, not the hero; this entry keeps it from TELEPORT_TO's moved.
   "TELEPORT_TO:SELF": { effect: "TELE_SELF_TO: the caster jumps to a free grid within two of the hero.", proves: "Nothing beyond its line: no key says where the caster landed." },
+  // Name-less on purpose: a regex value gets no {name}, and a hasted monster that shape-changes stays hasted.
+  "MON_TIMED_INC:FAST": { expect: { look: / \(.*\bhasted\b/ }, effect: "HASTE: adds 50 turns of haste to the caster (no save); Look then says \"hasted\".",
+    proves: "On the turn the haste line first appears, Look describes a cell within six as hasted, which none was when the turn began." },
+  "MON_TIMED_INC:CHANGED": { expect: { gone: "{name}" },
+    effect: "SHAPECHANGE: the caster takes one of its shapes (or a race it could summon) for 5+d10 turns, so Look names the shape.",
+    proves: "On the turn the spell is first seen, no cell within six is still named for the race: Look names the shape instead.",
+    exempt: Object.fromEntries(["Maia of Manwë", "Maia of Varda"].map((n) => [n, "its shapes (elemental, vortex bases) do not exist near DL1, so it keeps its race"])) },
 };
 // Keyed by blow effect: { evidence: [/^…$/], effect, proves, expect? }; credited only after the race's own blow line.
 export const BLOW_EFFECTS = {};
