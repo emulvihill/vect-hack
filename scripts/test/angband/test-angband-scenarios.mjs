@@ -672,6 +672,7 @@ async function roster(row, base) {
   t.log = []; // the prelude: every key from the load to the first played turn
   await send(t, [KC_ENTER]);
   check(t, "after the reload ");
+  let whole = null; // Look's health word for the revealed race
   if (row.hidden) {
     // A zero-game-time debug bolt (BOLT_AWARE, dice 0: no damage, no timer) at the changed cell reveals it (project-mon.c);
     // MON_SLOW has wake:1 (projection.txt), so it also wakes the race, aware, at the cost of one RNG draw (mon-util.c monster_wake).
@@ -679,7 +680,8 @@ async function roster(row, base) {
     await send(t, [CTRL_A, "E", "BOLT_AWARE", KC_ENTER, "0", KC_ENTER, "MON_SLOW", KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER, KC_ENTER],
       (line) => (/^Direction/.test(line) ? DIR[`${c.x - t.hero.x},${c.y - t.hero.y}`] : null));
     const text = near(t, 1).find((n) => re.test(n.text ?? ""))?.text ?? fail(`the reveal left Look naming no "${row.name}" beside the hero; beside it: ${beings(t)}`);
-    if (!/\((unhurt|undamaged)\b/.test(text) || /slowed/.test(text)) fail(`the reveal touched it: Look says "${text}"`); // undamaged: nonliving (target.c)
+    whole = text.match(/\((unhurt|undamaged)\b/)?.[1]; // undamaged: nonliving (target.c)
+    if (!whole || /slowed/.test(text)) fail(`the reveal touched it: Look says "${text}"`);
     if (row.mimics && !t.messages.slice(from).some((m) => /^The .+ was really a monster!$/.test(m)))
       fail(`a mimic's reveal printed no "was really a monster" line: ${t.messages.slice(from).join(" | ")}`);
   }
@@ -720,7 +722,7 @@ async function roster(row, base) {
   }
   await quitNoSave(t);
   const revealed = row.hidden ? `After the reload a zero-time debug bolt that does no damage and sets no timer (BOLT_AWARE, dice 0) at that cell reveals it: `
-    + `Look then names it exactly "${row.name}", unhurt and not slowed, beside the hero${row.mimics ? ", after the engine's own \"… was really a monster!\" line" : ""}; `
+    + `Look then names it exactly "${row.name}", ${whole} and not slowed, beside the hero${row.mimics ? ", after the engine's own \"… was really a monster!\" line" : ""}; `
     + "the bolt also wakes it, so it starts play awake and aware." : "";
   const played = account.stop === "nothing to watch" ? "No power has a line to watch, so no turn is played."
     : `Then the hero stands still, cured each turn, for up to ${TURNS} turns (a turn is one stand-still command; a paralysed hero `
@@ -754,16 +756,16 @@ async function play(s, row) {
   let turn = 0, died = false, stop = null;
   // Wizard mode asks before a death; "n" cheats it and sends the hero to town (wiz-debug.c).
   const answer = (line) => (/^Die\? /.test(line) ? ((died = true), "n") : null);
-  if (!stop && watched.length) await wizard(s);
+  if (watched.length) await wizard(s);
   let start = null; // the start of play, from a cured view: what a watch and a lit template compare with
-  if (!stop && row.powers.some((p) => p.watch || p.template?.lit)) {
+  if (row.powers.some((p) => p.watch || p.template?.lit)) {
     await send(s, [CTRL_A, "a"], answer, PLAY_KEYS);
     if (/Blind|Halluc/.test(status(s))) fail(`the hero is blind or hallucinating at the start of play: ${status(s).trim()}`);
     start = snapshot(s, { messages: s.messages.length, effects: s.effects.length });
   }
   const moved = (x) => x.hero.x !== start.hero.x || x.hero.y !== start.hero.y; // the six-cell window and the view are elsewhere
   while (!stop) {
-    if (watched.every(done)) stop = turn ? `all seen at turn ${turn}` : "nothing to watch";
+    if (watched.every(done)) stop = turn ? `all seen${voided.size ? " or voided" : ""} at turn ${turn}` : "nothing to watch";
     else if (turn === TURNS) stop = `turn budget of ${TURNS} spent`;
     else {
       turn++;
@@ -783,23 +785,24 @@ async function play(s, row) {
       // A turn that ends in town shows another level, so it judges nothing.
       const away = died ? "the hero would have died" : s.level !== level ? "the hero left the level" : null;
       row.turns.push(s.messages.slice(mark.messages));
-      const hits = credit(row, row.turns.at(-1));
+      const hits = credit(row, row.turns.at(-1)), sight = status(s); // the hero's state once: a cured template's cure is its own
       for (const { p, save } of hits) if (!seen.has(p.name)) seen.set(p.name, turn), save && saved.add(p.name);
       for (const p of new Set(hits.map((h) => h.p))) {
         const lines = hits.filter((h) => h.p === p).map((h) => h.line);
         if (!p.template || judged.has(p.name) || (!away && p.miss && lines.every((l) => p.miss.test(l)))) continue;
         judged.add(p.name);
         // A cured template is judged from the view after a zero-time cure (the view is recomputed at that command wait).
-        if (!away && p.template.cured && /Blind/.test(status(s))) await send(s, [CTRL_A, "a"], answer, PLAY_KEYS);
+        const cure = !away && p.template.cured && /Blind/.test(sight);
+        if (cure) await send(s, [CTRL_A, "a"], answer, PLAY_KEYS);
         // A lit template makes no claim once something has darkened the room since play began (judged on the cured before-view).
         const note = away ? `template skipped: ${away}` : p.template.lit && moved(before)
           ? "template skipped: the hero has left the cell play started on, so the view cannot be compared with it"
           : p.template.lit && before.inView < start.inView
-          ? "template skipped: the room was already darker than at the start of play" : judge(s, row, p, before, mark, lines);
+          ? "template skipped: the room was already darker than at the start of play" : judge(s, row, p, before, mark, lines, cure ? status(s) : sight);
         notes.set(p.name, turn === seen.get(p.name) ? note : `${note} at its first hit, turn ${turn}`);
       }
       // A flag with no line of its own is watched: judged each clear turn against the start of play, seen the first turn it holds.
-      for (const p of row.powers.filter((q) => q.watch && !seen.has(q.name) && !voided.has(q.name) && !away && !/Blind|Halluc/.test(status(s)))) {
+      for (const p of row.powers.filter((q) => q.watch && !seen.has(q.name) && !voided.has(q.name) && !away && !/Blind|Halluc/.test(sight))) {
         const after = snapshot(s, mark);
         if (moved(after)) { voided.set(p.name, "the hero left the cell play started on, so the six-cell window moved"); continue; }
         if (Object.entries(p.watch).every(([k, v]) => EXPECT[k](typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v, after, start)))
@@ -842,7 +845,7 @@ function credit(row, messages) {
 }
 
 /** A template's expectation on the turn it is judged (the turn's lines of the power given): HELD, or why it was skipped; one that does not hold fails. */
-function judge(s, row, p, before, mark, lines) {
+function judge(s, row, p, before, mark, lines, sight) {
   const exempt = p.template.exempt?.[row.kind.slice(MONSTERS.length)];
   if (exempt) return `template skipped: ${exempt}`;
   if (!Object.keys(p.template.expect ?? {}).length) return "template skipped: it has no expectation";
@@ -850,7 +853,7 @@ function judge(s, row, p, before, mark, lines) {
   const failed = p.template.failed?.map(named(RACES[row.race]));
   if (failed && s.messages.slice(mark.messages).filter((m) => failed.some((re) => re.test(m))).length >= lines.length)
     return "template skipped: the change failed";
-  if (/Blind|Halluc/.test(status(s))) return `template skipped: the hero was ${status(s).includes("Blind") ? "blind" : "hallucinating"}`;
+  if (/Blind|Halluc/.test(sight)) return `template skipped: the hero was ${sight.includes("Blind") ? "blind" : "hallucinating"}`;
   const after = snapshot(s, mark);
   for (const [k, v] of Object.entries(p.template.expect)) {
     const want = typeof v === "string" ? v.replaceAll("{name}", row.kind.slice(MONSTERS.length)) : v;
@@ -975,6 +978,7 @@ function checkRoster() {
   // Every table entry is whole, and is what the accounting looks up for some race the sweep runs.
   const run = RACES.filter((_, i) => !NOT_EXERCISED[ROSTER[i]]);
   for (const f of Object.keys(UNPROVED_FLAGS)) if (!run.some((r) => r.flags.has(f))) fail(`UNPROVED_FLAGS.${f}: no race run carries it`);
+  for (const f of Object.keys(UNPROVED_FLAGS)) if (FLAG_TEMPLATES[f]) fail(`${f} is both proved (FLAG_TEMPLATES) and named unproved`);
   const looked = { STRUCTURAL: run.flatMap((r) => r.spells), SPELL_TEMPLATES: run.flatMap((r) => r.spells.map(spellKey)),
     BLOW_EFFECTS: run.flatMap((r) => r.blows.map((b) => b.effect)), FLAG_TEMPLATES: run.flatMap((r) => [...r.flags]) };
   for (const [table, entries] of Object.entries({ STRUCTURAL, SPELL_TEMPLATES, BLOW_EFFECTS, FLAG_TEMPLATES }))
