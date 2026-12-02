@@ -6,22 +6,23 @@
 // .text-mode/#map styling.
 import { KeyQueue } from "../../../backplane/keyQueue";
 import { appendMessage } from "../../../ui/hud/messageLog";
-import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
+import { segmentGrid, TermPanel } from "../../../ui/hud/termPanel";
 import { LARN_COLS, LARN_ROWS } from "../classifier";
 import type { LarnEvent, LarnKey } from "../protocol";
 import type { LarnHandler } from "../session";
-import { COLS, LarnGrid } from "../grid";
+import { LarnGrid } from "../grid";
 import { mapKey } from "../keys";
 
 /** How long a burst may wait for an animation frame that may never come. Two
  * frames at 60Hz: long enough to coalesce a step's worth of events, short
  * enough that a stalled pane still feels live. */
 const FRAME_FALLBACK_MS = 32;
+// The map's cells are glyphs: never translated.
+const MAP = { x: 0, y: 0, w: LARN_COLS, h: LARN_ROWS };
 
 export class TtyView implements LarnHandler {
   private grid = new LarnGrid();
   private pending = false;
-  private $map: HTMLElement;
   private readonly panel: TermPanel;
   private overlay = false;
   /** Single consumer, as the queue requires: the engine's one suspend point
@@ -36,10 +37,10 @@ export class TtyView implements LarnHandler {
   constructor() {
     const stage = document.getElementById("stage")!;
     stage.classList.add("text-mode");
-    this.$map = document.createElement("div");
-    this.$map.id = "map";
-    this.panel = new TermPanel(this.$map);
-    stage.appendChild(this.$map);
+    const $map = document.createElement("div");
+    $map.id = "map";
+    this.panel = new TermPanel($map);
+    stage.appendChild($map);
     document.addEventListener("keydown", this.keydown);
   }
 
@@ -100,10 +101,7 @@ export class TtyView implements LarnHandler {
       clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
       const { cells, cursor } = this.grid;
-      // Map cells are glyphs: never translated.
-      this.panel.write(cells.map((row, y) => this.overlay || y >= LARN_ROWS
-        ? segmentRow(row, 0, COLS)
-        : [...segmentRow(row, 0, LARN_COLS, false), ...segmentRow(row, LARN_COLS, COLS)]), cursor.x, cursor.y);
+      this.panel.write(segmentGrid(cells, this.overlay ? undefined : MAP), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

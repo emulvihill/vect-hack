@@ -3,11 +3,12 @@
 // written only when its text changes, so a translated run survives redraws,
 // and its min-width holds the next run's column whatever length it becomes.
 
-export interface Part { text: string; rgb?: number }
+interface Part { text: string; rgb?: number }
 /** One run: its text by colour, and `width` cells with the blanks that follow. */
 export interface Seg { parts: Part[]; width: number; translate: boolean }
 
 interface TermCell { ch: string; rgb?: number }
+export interface Rect { x: number; y: number; w: number; h: number }
 
 /**
  * Cuts cells [from, to) into runs at gaps of two or more blanks (a sentence
@@ -15,9 +16,21 @@ interface TermCell { ch: string; rgb?: number }
  * `a-d` or `(d)`, and around a word made only of box or map characters (`|`,
  * `---`, `#..`). Only a run with a word in it is translatable, and a short
  * all-capitals one (`STR:`, `ESC`) is not a word; `translate: false` (map
- * cells) keeps every run as drawn.
+ * cells) keeps the cells as one run, as drawn.
  */
 export function segmentRow(row: readonly TermCell[], from: number, to: number, translate = true): Seg[] {
+  // cells [a, b) by colour; a blank takes the colour before it
+  const colours = (a: number, b: number) => {
+    const parts: Part[] = [];
+    for (let i = a; i < b; i++) {
+      const { ch, rgb } = row[i]!;
+      const last = parts.at(-1);
+      if (last && (ch === " " || last.rgb === rgb)) last.text += ch;
+      else parts.push({ text: ch, rgb });
+    }
+    return parts;
+  };
+  if (!translate) return [{ parts: colours(from, to), width: to - from, translate: false }];
   const blank = (i: number) => i < to && row[i]!.ch === " ";
   const keys = new Set<number>();
   for (const m of row.map((c) => c.ch[0]).join("").matchAll(/\b\w-\w\b|\(\w\)/g))
@@ -43,27 +56,28 @@ export function segmentRow(row: readonly TermCell[], from: number, to: number, t
       if (!gap || rule(x - 1, -1) || rule(x + gap, 1)) break;
       x += gap;
     }
-    const parts: Part[] = [];
-    let text = "";
-    for (let i = start; i < x; i++) {
-      const { ch, rgb } = row[i]!;
-      const last = parts.at(-1);
-      if (last && (ch === " " || last.rgb === rgb)) last.text += ch;
-      else parts.push({ text: ch, rgb });
-      text += ch;
-    }
+    const parts = colours(start, x);
     while (blank(x)) x++;
     segs.push({
       parts, width: x - start,
-      translate: translate && !keys.has(start) && /[A-Za-z][a-z]{2}|[A-Z]{5}/.test(text),
+      translate: !keys.has(start) && /[A-Za-z][a-z]{2}|[A-Z]{5}/.test(parts.map((p) => p.text).join("")),
     });
   }
   return segs;
 }
 
+/** Whole rows as runs; the cells inside `map` are glyphs, never translated. */
+export function segmentGrid(cells: readonly (readonly TermCell[])[], map?: Rect): Seg[][] {
+  return cells.map((row, y) => {
+    if (!map || y < map.y || y >= map.y + map.h) return segmentRow(row, 0, row.length);
+    const end = map.x + map.w;
+    return [...segmentRow(row, 0, map.x), ...segmentRow(row, map.x, end, false), ...segmentRow(row, end, row.length)];
+  });
+}
+
 const css = (rgb: number | undefined) => rgb === undefined ? "" : `#${rgb.toString(16).padStart(6, "0")}`;
 
-interface Run { el: HTMLElement; key: string; translate: boolean; rgb?: number; width: number }
+interface Run { el: HTMLElement; key: string; translate: boolean; rgb?: number; width: number; gap: boolean }
 interface Row { el: HTMLElement; runs: Run[] }
 
 export class TermPanel {
@@ -85,7 +99,7 @@ export class TermPanel {
       segs.forEach((seg, i) => {
         let run = row.runs[i];
         if (!run) {
-          run = row.runs[i] = { el: document.createElement("div"), key: "", translate: true, width: 0 };
+          run = row.runs[i] = { el: document.createElement("div"), key: "", translate: true, width: 0, gap: false };
           row.el.appendChild(run.el);
         }
         const { parts } = seg;
@@ -111,8 +125,8 @@ export class TermPanel {
           run.el.style.minWidth = `min(${seg.width}ch, var(--run-max, ${seg.width}ch))`;
         }
         // a run with blanks after it keeps one when its translation outgrows the slot
-        const length = parts.reduce((n, part) => n + part.text.length, 0);
-        run.el.style.paddingRight = length < seg.width ? "1ch" : "";
+        const gap = parts.reduce((n, part) => n + part.text.length, 0) < seg.width;
+        if (gap !== run.gap) run.el.style.paddingRight = (run.gap = gap) ? "1ch" : "";
       });
       while (row.runs.length > segs.length) row.runs.pop()!.el.remove();
     });

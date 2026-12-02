@@ -1,13 +1,15 @@
 import { KeyQueue } from "../../../backplane/keyQueue";
 import { appendMessage } from "../../../ui/hud/messageLog";
-import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
+import { segmentGrid, TermPanel } from "../../../ui/hud/termPanel";
 import { MoriaGrid, SIDEBAR_COLS, SIDEBAR_ROWS, SIDEBAR_TOP } from "../grid";
 import { mapKey } from "../keys";
 import { OVERLAY } from "../mapRecords";
-import type { MoriaEvent, MoriaInputContext, MoriaKeyMode } from "../protocol";
+import { MORIA_COLS, type MoriaEvent, type MoriaInputContext, type MoriaKeyMode } from "../protocol";
 import type { MoriaHandler } from "../session";
 
 const FRAME_FALLBACK_MS = 32;
+// The map's cells are glyphs: never translated.
+const MAP = { x: SIDEBAR_COLS, y: SIDEBAR_TOP, w: MORIA_COLS - SIDEBAR_COLS, h: SIDEBAR_ROWS };
 
 export class TtyView implements MoriaHandler {
   private grid = new MoriaGrid();
@@ -18,24 +20,23 @@ export class TtyView implements MoriaHandler {
   private disposed = false;
   private context: MoriaInputContext = "literal";
   private mode: MoriaKeyMode = "original";
-  private $map: HTMLElement;
   private readonly panel: TermPanel;
-  private mapShown = false;
+  private overlay = true;
   private readonly keydown = (event: KeyboardEvent) => this.onKey(event);
 
   constructor() {
     const stage = document.getElementById("stage")!;
     stage.classList.add("text-mode");
-    this.$map = document.createElement("div");
-    this.$map.id = "map";
-    this.panel = new TermPanel(this.$map);
-    stage.appendChild(this.$map);
+    const $map = document.createElement("div");
+    $map.id = "map";
+    this.panel = new TermPanel($map);
+    stage.appendChild($map);
     document.addEventListener("keydown", this.keydown);
   }
 
   handle(ev: MoriaEvent): void {
     if (ev.name === "frame") this.grid.frame(ev.cells, ev.x, ev.y);
-    if (ev.name === "state") this.mapShown = ev.state.overlay === OVERLAY.NONE;
+    if (ev.name === "state") this.overlay = ev.state.overlay !== OVERLAY.NONE;
     this.scheduleRender();
   }
 
@@ -87,11 +88,7 @@ export class TtyView implements MoriaHandler {
       if (this.frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.frame);
       this.frame = 0;
       const { cursor } = this.grid;
-      // Map cells are glyphs: never translated.
-      this.panel.write(this.grid.rows().map((row, y) =>
-        !this.mapShown || y < SIDEBAR_TOP || y >= SIDEBAR_TOP + SIDEBAR_ROWS
-          ? segmentRow(row, 0, row.length)
-          : [...segmentRow(row, 0, SIDEBAR_COLS), ...segmentRow(row, SIDEBAR_COLS, row.length, false)]), cursor.x, cursor.y);
+      this.panel.write(segmentGrid(this.grid.rows(), this.overlay ? undefined : MAP), cursor.x, cursor.y);
     };
     this.timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") this.frame = requestAnimationFrame(render);

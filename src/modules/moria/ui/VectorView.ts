@@ -4,7 +4,7 @@ import { DungeonRenderer, type DungeonRendererOptions } from "../../../render/Du
 import { Radar } from "../../../ui/hud/Radar";
 import { appendMessage } from "../../../ui/hud/messageLog";
 import { LookHud } from "../../../ui/hud/Look";
-import { segmentRow, TermPanel, type Seg } from "../../../ui/hud/termPanel";
+import { segmentGrid, segmentRow, TermPanel, type Seg } from "../../../ui/hud/termPanel";
 import { STEP_OF } from "../../../ui/gaze";
 import { gazeKey } from "../../../ui/gazeControls";
 import { MORIA_COLS, MORIA_ROWS, MoriaClassifier } from "../classifier";
@@ -320,7 +320,7 @@ export class VectorView implements MoriaHandler {
       this.$sidebar.hidden = overlayActive;
       this.$overlay.hidden = !overlayActive;
       // A closed overlay keeps its rows, and so their translation, for the next time.
-      if (overlayActive) this.overlay.write(cells.map((row) => segmentRow(row, 0, TTY_COLS)), cursor.x, cursor.y);
+      if (overlayActive) this.overlay.write(segmentGrid(cells), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

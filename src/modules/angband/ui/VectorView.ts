@@ -4,7 +4,7 @@ import { DungeonRenderer, type DungeonRendererOptions } from "../../../render/Du
 import { Radar } from "../../../ui/hud/Radar";
 import { appendMessage } from "../../../ui/hud/messageLog";
 import { LookHud } from "../../../ui/hud/Look";
-import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
+import { segmentGrid, segmentRow, TermPanel } from "../../../ui/hud/termPanel";
 import { gazeKey } from "../../../ui/gazeControls";
 import { ANGBAND_COLS, ANGBAND_ROWS, AngbandClassifier } from "../classifier";
 import { AngbandGrid, COL_MAP, gridRegionToHtml, ROW_BOTTOM, ROW_TOP } from "../grid";
@@ -237,7 +237,7 @@ export class VectorView implements AngbandHandler {
       this.status.write(rows(24 - ROW_BOTTOM, 24, 80), cursor.x, cursor.y - (24 - ROW_BOTTOM));
       this.$overlay.hidden = !this.overlayActive;
       // A closed overlay keeps its rows, and so their translation, for the next time.
-      if (this.overlayActive) this.overlay.write(rows(0, 24, 80), cursor.x, cursor.y);
+      if (this.overlayActive) this.overlay.write(segmentGrid(cells), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

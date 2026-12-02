@@ -62,7 +62,7 @@ const READ = (name) => {
   return {
     text: (v?.tty ?? v?.grid)?.toText() ?? "",
     waiting: !!v?.keys?.waiter && !v.keys.buffer.length,
-    overlay: typeof v?.overlay === "boolean" ? v.overlay : v && "mapShown" in v ? !v.mapShown : !overlay.hidden,
+    overlay: typeof v?.overlay === "boolean" ? v.overlay : !overlay.hidden,
   };
 };
 

@@ -14,7 +14,7 @@ import { DungeonRenderer, type DungeonRendererOptions } from "../../../render/Du
 import { Radar } from "../../../ui/hud/Radar";
 import { appendMessage } from "../../../ui/hud/messageLog";
 import { LookHud } from "../../../ui/hud/Look";
-import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
+import { segmentGrid, segmentRow, TermPanel } from "../../../ui/hud/termPanel";
 import { gazeKey } from "../../../ui/gazeControls";
 import { LARN_COLS, LARN_ROWS, LarnClassifier } from "../classifier";
 import { LarnGrid, gridRegionToHtml } from "../grid";
@@ -246,7 +246,7 @@ export class VectorView implements LarnHandler {
       this.$sidebar.hidden = this.overlayActive || idle;
       this.$overlay.hidden = !this.overlayActive;
       // A closed overlay keeps its rows, and so their translation, for the next time.
-      if (this.overlayActive) this.overlay.write(rows(0, 24, 0, 80), cursor.x, cursor.y);
+      if (this.overlayActive) this.overlay.write(segmentGrid(cells), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

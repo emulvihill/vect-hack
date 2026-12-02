@@ -5,7 +5,7 @@
 // of VectorView. Reuses index.html's existing .text-mode/#map styling.
 import { KeyQueue } from "../../../backplane/keyQueue";
 import { appendMessage } from "../../../ui/hud/messageLog";
-import { segmentRow, TermPanel } from "../../../ui/hud/termPanel";
+import { segmentGrid, TermPanel } from "../../../ui/hud/termPanel";
 import type { AngbandEvent, AngbandKey } from "../protocol";
 import type { AngbandHandler } from "../session";
 import { AngbandGrid, COL_MAP, COLS, ROW_BOTTOM, ROW_TOP, ROWS } from "../grid";
@@ -15,11 +15,12 @@ import { mapKey } from "../keys";
  * frames at 60Hz: long enough to coalesce a step's worth of events, short
  * enough that a stalled pane still feels live. */
 const FRAME_FALLBACK_MS = 32;
+// The map's cells are glyphs: never translated.
+const MAP = { x: COL_MAP, y: ROW_TOP, w: COLS - COL_MAP, h: ROWS - ROW_TOP - ROW_BOTTOM };
 
 export class TtyView implements AngbandHandler {
   private grid = new AngbandGrid();
   private pending = false;
-  private $map: HTMLElement;
   private readonly panel: TermPanel;
   private overlay = false;
   /** Single consumer, as the queue requires: the engine's one suspend point
@@ -34,10 +35,10 @@ export class TtyView implements AngbandHandler {
   constructor() {
     const stage = document.getElementById("stage")!;
     stage.classList.add("text-mode");
-    this.$map = document.createElement("div");
-    this.$map.id = "map";
-    this.panel = new TermPanel(this.$map);
-    stage.appendChild(this.$map);
+    const $map = document.createElement("div");
+    $map.id = "map";
+    this.panel = new TermPanel($map);
+    stage.appendChild($map);
     document.addEventListener("keydown", this.keydown);
   }
 
@@ -100,10 +101,7 @@ export class TtyView implements AngbandHandler {
       clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
       const { cells, cursor } = this.grid;
-      // Map cells are glyphs: never translated.
-      this.panel.write(cells.map((row, y) => this.overlay || y < ROW_TOP || y >= ROWS - ROW_BOTTOM
-        ? segmentRow(row, 0, COLS)
-        : [...segmentRow(row, 0, COL_MAP), ...segmentRow(row, COL_MAP, COLS, false)]), cursor.x, cursor.y);
+      this.panel.write(segmentGrid(cells, this.overlay ? undefined : MAP), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);

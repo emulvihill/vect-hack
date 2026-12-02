@@ -1,6 +1,6 @@
 // 80x24 character grid — the raw tty surface Larn draws through the five
-// display events (protocol.ts). Pure model: TtyView renders it to DOM via
-// gridToHtml, and the node smoke test asserts on toText(). What crosses the
+// display events (protocol.ts). Pure model: the views render it to DOM, and
+// the node smoke test asserts on toText(). What crosses the
 // Backplane in the spike is exactly this grid; classification is a later phase.
 export const COLS = 80;
 export const ROWS = 24;
