@@ -40,15 +40,16 @@ vi.mock("../../../src/ui/hud/Radar", () => ({ Radar: FakeRadar }));
 
 class StubEl {
   id = "";
+  className = "";
   textContent = "";
   innerHTML = "";
   hidden = false;
-  style = { visibility: "" };
+  style: Record<string, string> = { visibility: "" };
   parentElement: StubEl | null = null;
   children: StubEl[] = [];
   classList = { add: vi.fn() };
   listeners = new Map<string, Array<(event: any) => void>>();
-  appendChild(child: StubEl) { child.parentElement = this; this.children.push(child); return child; }
+  appendChild(child: StubEl) { child.remove(); child.parentElement = this; this.children.push(child); return child; }
   remove() {
     if (this.parentElement)
       this.parentElement.children = this.parentElement.children.filter((child) => child !== this);
@@ -124,6 +125,11 @@ function press(key: string, shiftKey = false) {
 
 const flush = async () => { await vi.runAllTimersAsync(); };
 
+/** A TermPanel's text, each run padded to its width. */
+const panelText = (element: StubEl) => element.children.map((row) => row.children
+  .filter((run) => run.className !== "cursor")
+  .map((run) => run.textContent.padEnd(parseInt(/\d+/.exec(run.style.minWidth!)![0]))).join("")).join("\n");
+
 describe("Moria VectorView", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -172,10 +178,11 @@ describe("Moria VectorView", () => {
     const view = new VectorView(els.get("view") as unknown as HTMLCanvasElement);
     view.handle({ name: "state", state: state({ confused: true, poisoned: true, resting: true }) });
     await flush();
-    expect(els.get("status")!.textContent).toContain("Public Hero");
-    expect(els.get("status")!.textContent).toContain("HP 17/23");
-    expect(els.get("status")!.textContent).toContain("MP 5/8");
-    expect(els.get("status")!.textContent).toContain("Confused Poisoned Resting");
+    const status = panelText(els.get("status")!);
+    expect(status).toContain("Public Hero");
+    expect(status).toContain("HP 17/23");
+    expect(status).toContain("MP 5/8");
+    expect(status).toContain("Confused Poisoned Resting");
     seam.renderers[0]!.onFrame!(1.25);
     expect(seam.radars[0]!.draw).toHaveBeenCalledWith(seam.renderers[0]!.map, 1.25);
   });
@@ -194,7 +201,7 @@ describe("Moria VectorView", () => {
     view.handle(frame("STR: 18", 1, 0));
     await flush();
     const sidebar = els.get("stage")!.children.find((child) => child.id === "moria-sidebar")!;
-    expect(sidebar.innerHTML).toContain("STR: 18");
+    expect(panelText(sidebar)).toContain("STR: 18");
   });
 
   it("uses only source overlay state for inventory/help/store/death/score screens", async () => {
@@ -207,13 +214,14 @@ describe("Moria VectorView", () => {
       view.handle({ name: "state", state: state({ overlay }) });
       await flush();
       expect(els.get("overlay")!.hidden).toBe(false);
-      expect(els.get("overlay")!.innerHTML).toContain("Inventory screen");
+      expect(panelText(els.get("overlay")!)).toContain("Inventory screen");
       expect(canvas.style.visibility).toBe("hidden");
     }
     view.handle({ name: "state", state: state({ overlay: OVERLAY.NONE }) });
     await flush();
     expect(els.get("overlay")!.hidden).toBe(true);
-    expect(els.get("overlay")!.innerHTML).toBe("");
+    // Hidden, not cleared: the rows keep their translation for the next time.
+    expect(panelText(els.get("overlay")!)).toContain("Inventory screen");
     expect(canvas.style.visibility).toBe("");
   });
 

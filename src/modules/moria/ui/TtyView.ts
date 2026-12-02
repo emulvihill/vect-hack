@@ -1,11 +1,15 @@
 import { KeyQueue } from "../../../backplane/keyQueue";
 import { appendMessage } from "../../../ui/hud/messageLog";
-import { MoriaGrid, gridToHtml } from "../grid";
+import { segmentGrid, TermPanel } from "../../../ui/hud/termPanel";
+import { MoriaGrid, SIDEBAR_COLS, SIDEBAR_ROWS, SIDEBAR_TOP } from "../grid";
 import { mapKey } from "../keys";
-import type { MoriaEvent, MoriaInputContext, MoriaKeyMode } from "../protocol";
+import { OVERLAY } from "../mapRecords";
+import { MORIA_COLS, type MoriaEvent, type MoriaInputContext, type MoriaKeyMode } from "../protocol";
 import type { MoriaHandler } from "../session";
 
 const FRAME_FALLBACK_MS = 32;
+// The map's cells are glyphs: never translated.
+const MAP = { x: SIDEBAR_COLS, y: SIDEBAR_TOP, w: MORIA_COLS - SIDEBAR_COLS, h: SIDEBAR_ROWS };
 
 export class TtyView implements MoriaHandler {
   private grid = new MoriaGrid();
@@ -16,21 +20,23 @@ export class TtyView implements MoriaHandler {
   private disposed = false;
   private context: MoriaInputContext = "literal";
   private mode: MoriaKeyMode = "original";
-  private $map: HTMLElement;
+  private readonly panel: TermPanel;
+  private overlay = true;
   private readonly keydown = (event: KeyboardEvent) => this.onKey(event);
 
   constructor() {
     const stage = document.getElementById("stage")!;
     stage.classList.add("text-mode");
-    this.$map = document.createElement("pre");
-    this.$map.id = "map";
-    this.$map.translate = false;
-    stage.appendChild(this.$map);
+    const $map = document.createElement("div");
+    $map.id = "map";
+    this.panel = new TermPanel($map);
+    stage.appendChild($map);
     document.addEventListener("keydown", this.keydown);
   }
 
   handle(ev: MoriaEvent): void {
     if (ev.name === "frame") this.grid.frame(ev.cells, ev.x, ev.y);
+    if (ev.name === "state") this.overlay = ev.state.overlay !== OVERLAY.NONE;
     this.scheduleRender();
   }
 
@@ -81,7 +87,8 @@ export class TtyView implements MoriaHandler {
       clearTimeout(this.timer);
       if (this.frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.frame);
       this.frame = 0;
-      this.$map.innerHTML = gridToHtml(this.grid);
+      const { cursor } = this.grid;
+      this.panel.write(segmentGrid(this.grid.rows(), this.overlay ? undefined : MAP), cursor.x, cursor.y);
     };
     this.timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") this.frame = requestAnimationFrame(render);

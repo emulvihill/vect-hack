@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MoriaGrid, gridToHtml } from "../../../src/modules/moria/grid";
+import { MoriaGrid } from "../../../src/modules/moria/grid";
 import { MORIA_FRAME_BYTES } from "../../../src/modules/moria/protocol";
 
 describe("MoriaGrid", () => {
@@ -19,20 +19,5 @@ describe("MoriaGrid", () => {
   it("rejects malformed frames", () => {
     expect(() => new MoriaGrid().frame(new Uint8Array(MORIA_FRAME_BYTES - 1), 0, 0))
       .toThrow(/1,920/);
-  });
-
-  it("escapes HTML and marks only an in-range cursor", () => {
-    const bytes = new Uint8Array(MORIA_FRAME_BYTES).fill(32);
-    bytes.set(new TextEncoder().encode("<&>"));
-    const grid = new MoriaGrid();
-    grid.frame(bytes, 1, 0);
-    const row = gridToHtml(grid).split("\n")[0]!;
-    expect(row).toContain("&lt;");
-    expect(row).toContain("&amp;");
-    expect(row).toContain("&gt;");
-    expect(row).toContain('class="cursor"');
-
-    grid.frame(bytes, 999, -4);
-    expect(gridToHtml(grid)).not.toContain('class="cursor"');
   });
 });

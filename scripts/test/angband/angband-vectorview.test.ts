@@ -46,6 +46,7 @@ vi.mock("../../../src/ui/hud/Radar", () => ({ Radar: FakeRadar }));
 
 class StubEl {
   id = "";
+  className = "";
   textContent = "";
   innerHTML = "";
   hidden = false;
@@ -54,7 +55,7 @@ class StubEl {
   children: StubEl[] = [];
   classList = { add: vi.fn() };
   listeners = new Map<string, Array<(e: any) => void>>();
-  appendChild(c: StubEl) { c.parentElement = this; this.children.push(c); return c; }
+  appendChild(c: StubEl) { c.remove(); c.parentElement = this; this.children.push(c); return c; }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((c) => c !== this); }
   addEventListener(type: string, fn: (e: any) => void) {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
@@ -92,6 +93,11 @@ function record(fields: { x?: number; y?: number; flags?: number; feature?: numb
 }
 
 const flush = async () => { await vi.runAllTimersAsync(); };
+
+/** A TermPanel's text, each run padded to its width. */
+const panelText = (el: StubEl) => el.children.map((row) => row.children
+  .filter((run) => run.className !== "cursor")
+  .map((run) => run.textContent.padEnd(parseInt(/\d+/.exec(run.style.minWidth!)![0]))).join("")).join("\n");
 
 describe("Angband VectorView", () => {
   beforeEach(() => {
@@ -171,16 +177,19 @@ describe("Angband VectorView", () => {
     view.handle({ name: "flush" });
     await flush();
     expect(els.get("prompt")!.innerHTML).toContain("ommand:");
-    expect(els.get("status")!.innerHTML).toContain("HP 12");
+    expect(panelText(els.get("status")!)).toContain("HP 12");
     const sidebar = els.get("stage")!.children.find((e) => e.id === "angband-sidebar")!;
-    expect(sidebar.innerHTML).toContain("Race Elf");
+    expect(panelText(sidebar)).toContain("Race Elf");
     expect(sidebar.hidden).toBe(true);
-    expect(els.get("overlay")!.hidden).toBe(false);
-    expect(els.get("overlay")!.innerHTML.split("\n")).toHaveLength(24);
+    const overlay = els.get("overlay")!;
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.children.filter((row) => row.className === "trow")).toHaveLength(24);
+    const shown = panelText(overlay);
     view.handle({ name: "overlay", active: false });
     await flush();
-    expect(els.get("overlay")!.hidden).toBe(true);
-    expect(els.get("overlay")!.innerHTML).toBe("");
+    expect(overlay.hidden).toBe(true);
+    // Hidden, not cleared: the rows keep their translation for the next time.
+    expect(panelText(overlay)).toBe(shown);
     expect(sidebar.hidden).toBe(false);
   });
 
@@ -410,8 +419,8 @@ describe("Angband VectorView", () => {
     view.handle({ name: "text", x: 0, y: 0, attr: 1, rgb: 0xffffff, text: "Command:" });
     await flush();
     const map = els.get("stage")!.children.find((e) => e.id === "map")!;
-    const drawn = map.innerHTML;
-    expect(drawn).toContain("ommand:");
+    const drawn = panelText(map);
+    expect(drawn).toContain("Command:");
     const events: AngbandEvent[] = [
       { name: "map", records: record() }, { name: "level", width: 80, height: 24 },
       { name: "message", text: "hi", messageType: 0 }, { name: "overlay", active: true },
@@ -423,6 +432,6 @@ describe("Angband VectorView", () => {
     // these events by clearing or repainting its grid passed it. The tty view's
     // contract is that the semantic stream is not its business, so the drawn
     // 80x24 composition must come out byte-identical.
-    expect(map.innerHTML).toBe(drawn);
+    expect(panelText(map)).toBe(drawn);
   });
 });

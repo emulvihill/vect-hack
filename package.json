@@ -69,6 +69,7 @@
     "check:overlay": "node scripts/browser-check/overlay-layout-check.mjs",
     "check:touch": "npm run check:overlay && node scripts/browser-check/touch-check.mjs",
     "check:payload": "node scripts/browser-check/payload-check.mjs",
+    "check:translate": "node scripts/browser-check/translate-check.mjs",
     "check:gates": "node scripts/dev/reserved.mjs gates -- node scripts/browser-check/gate-run.mjs",
     "preview:mobile": "node scripts/dev/mobile-preview.mjs",
     "test": "node scripts/dev/reserved.mjs test -- npm run test:suite",

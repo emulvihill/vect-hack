@@ -5,20 +5,24 @@
 // of VectorView. Reuses index.html's existing .text-mode/#map styling.
 import { KeyQueue } from "../../../backplane/keyQueue";
 import { appendMessage } from "../../../ui/hud/messageLog";
+import { segmentGrid, TermPanel } from "../../../ui/hud/termPanel";
 import type { AngbandEvent, AngbandKey } from "../protocol";
 import type { AngbandHandler } from "../session";
-import { AngbandGrid, gridToHtml } from "../grid";
+import { AngbandGrid, COL_MAP, COLS, ROW_BOTTOM, ROW_TOP, ROWS } from "../grid";
 import { mapKey } from "../keys";
 
 /** How long a burst may wait for an animation frame that may never come. Two
  * frames at 60Hz: long enough to coalesce a step's worth of events, short
  * enough that a stalled pane still feels live. */
 const FRAME_FALLBACK_MS = 32;
+// The map's cells are glyphs: never translated.
+const MAP = { x: COL_MAP, y: ROW_TOP, w: COLS - COL_MAP, h: ROWS - ROW_TOP - ROW_BOTTOM };
 
 export class TtyView implements AngbandHandler {
   private grid = new AngbandGrid();
   private pending = false;
-  private $map: HTMLElement;
+  private readonly panel: TermPanel;
+  private overlay = false;
   /** Single consumer, as the queue requires: the engine's one suspend point
    * is the only caller of nextKey. */
   private keys = new KeyQueue<AngbandKey>();
@@ -31,10 +35,10 @@ export class TtyView implements AngbandHandler {
   constructor() {
     const stage = document.getElementById("stage")!;
     stage.classList.add("text-mode");
-    this.$map = document.createElement("pre");
-    this.$map.id = "map";
-    this.$map.translate = false;
-    stage.appendChild(this.$map);
+    const $map = document.createElement("div");
+    $map.id = "map";
+    this.panel = new TermPanel($map);
+    stage.appendChild($map);
     document.addEventListener("keydown", this.keydown);
   }
 
@@ -44,6 +48,7 @@ export class TtyView implements AngbandHandler {
       case "wipe": this.grid.wipe(ev.x, ev.y, ev.n); break;
       case "curs": this.grid.curs(ev.x, ev.y); break;
       case "clear": this.grid.clear(); break;
+      case "overlay": this.overlay = ev.active; break;
       case "flush": break; // frame boundary; redraws are coalesced below anyway
     }
     this.scheduleRender();
@@ -95,7 +100,8 @@ export class TtyView implements AngbandHandler {
       this.pending = false;
       clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
-      this.$map.innerHTML = gridToHtml(this.grid);
+      const { cells, cursor } = this.grid;
+      this.panel.write(segmentGrid(cells, this.overlay ? undefined : MAP), cursor.x, cursor.y);
     };
     timer = setTimeout(render, FRAME_FALLBACK_MS);
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(render);
