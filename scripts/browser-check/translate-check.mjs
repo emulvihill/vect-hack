@@ -92,7 +92,7 @@ const PANEL = ([sel, src, map]) => {
       if (fixed && /^\w\)$/.test(text)) out.letters++;
       if (!fixed && map && y >= map.y && y < map.y + map.h && col >= map.x && col < map.x + map.w) out.inMap++;
       const at = run.getBoundingClientRect().left - box.left - col * ch;
-      if (at < -1) out.left++;
+      if (!(at >= -1)) out.left++; // an unreadable slot (NaN) counts too
       if (at > 1) out.displaced++;
       col += parseInt(run.style.minWidth.slice(4), 10);
     }
