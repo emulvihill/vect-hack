@@ -43,9 +43,11 @@
       border: 1px solid var(--vh-panel-border); pointer-events: none;
       white-space: pre;
     }
-    /* Terminal rows (termPanel.ts): one block per column run. */
+    /* Terminal rows (termPanel.ts): one block per column run, held to its slot. */
     .trow { display: flex; position: relative; min-height: 1.25em; }
-    .trow > div { flex: none; white-space: pre; box-sizing: border-box; }
+    .trow > div { flex: none; white-space: pre; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
+    /* Not held: a row's last run, and #status, which wraps. */
+    .trow > div:last-of-type, #status .trow > div { max-width: none !important; overflow: visible; }
     .trow > .cursor { position: absolute; bottom: 0; width: 1ch; border-bottom: 1px solid; }
     #status .trow { flex-wrap: wrap; --run-max: 100%; }
     #status .trow > div { flex-shrink: 1; white-space: pre-wrap; }

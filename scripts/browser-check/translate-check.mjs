@@ -9,14 +9,13 @@
 // Needs a dev server (npm run dev -- --port 5199) and a GPU for the vector view.
 //
 // What fails it, decided before the first run:
-//   - a panel's rows collapse, or a run starts left of its column;
+//   - a panel's rows collapse, or a run starts off its column (a run is held to
+//     its slot, so a longer translation ends in an ellipsis and moves nothing);
 //   - text in an untranslatable run (menu letters, numbers, map glyphs) differs
 //     from the engine's own grid, or a run inside the map is translatable;
 //   - a panel shows no translated run at all (the checks above would be vacuous);
 //   - fewer than half of an inventory's translated runs survive closing and
 //     reopening it (a rewritten run is translated again).
-// Runs pushed right of their column by a longer translation are reported, not
-// failed: how far text grows is the translator's, not ours.
 import { chromium } from "playwright";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -119,7 +118,7 @@ async function panel(page, label, sel, { src = null, map = null, letters = false
   if (!p) { check(false, `${label}: on screen`); return; }
   check(p.order && (!src || p.rows === src.length), `${label}: ${p.rows} rows, in order`);
   // a status row may wrap, and a wrapped run starts at the left edge again
-  if (!wrap) check(p.left === 0, `${label}: no run left of its column (${p.displaced} of ${p.runs} pushed right)`);
+  if (!wrap) check(p.left + p.displaced === 0, `${label}: ${p.runs} runs, each at its column`);
   check(p.altered.length === 0, `${label}: untranslatable runs as the engine drew them ${JSON.stringify(p.altered.slice(0, 5))}`);
   check(p.translated > 0, `${label}: ${p.translated} runs translated`);
   if (map) check(p.inMap === 0, `${label}: no translatable run inside the map`);

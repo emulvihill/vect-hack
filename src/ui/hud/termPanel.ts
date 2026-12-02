@@ -1,7 +1,7 @@
 // A region of an 80x24 terminal as DOM that page translation can rewrite: one
 // flex row per term row, one block per column-aligned run of text. A run is
 // written only when its text changes, so a translated run survives redraws,
-// and its min-width holds the next run's column whatever length it becomes.
+// and it is held to its slot: a longer translation ends in an ellipsis.
 
 interface Part { text: string; rgb?: number }
 /** One run: its text by colour, and `width` cells with the blanks that follow. */
@@ -123,6 +123,7 @@ export class TermPanel {
         if (seg.width !== run.width) {
           run.width = seg.width;
           run.el.style.minWidth = `min(${seg.width}ch, var(--run-max, ${seg.width}ch))`;
+          run.el.style.maxWidth = `${seg.width}ch`;
         }
         // a run with blanks after it keeps one when its translation outgrows the slot
         const gap = parts.reduce((n, part) => n + part.text.length, 0) < seg.width;
